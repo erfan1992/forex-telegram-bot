@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       slot:
-        description: "شماره پست برای اجرای آزمایشی"
+        description: "Select post to publish"
         required: true
         type: choice
         options:
@@ -19,7 +19,6 @@ on:
           - "8"
           - "9"
           - "10"
-        default: "1"
 
   schedule:
     - cron: "30 4 * * *"
@@ -38,20 +37,43 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
 
-      - name: Install libraries
-        run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Publish to Telegram
-        run: python bot.py
+      - name: Select post slot
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "SLOT=${{ inputs.slot }}" >> "$GITHUB_ENV"
+          else
+            HOUR=$(date -u +%H)
+            case "$HOUR" in
+              04) echo "SLOT=1" >> "$GITHUB_ENV" ;;
+              06) echo "SLOT=2" >> "$GITHUB_ENV" ;;
+              08) echo "SLOT=3" >> "$GITHUB_ENV" ;;
+              10) echo "SLOT=4" >> "$GITHUB_ENV" ;;
+              12) echo "SLOT=5" >> "$GITHUB_ENV" ;;
+              14) echo "SLOT=6" >> "$GITHUB_ENV" ;;
+              16) echo "SLOT=7" >> "$GITHUB_ENV" ;;
+              17) echo "SLOT=8" >> "$GITHUB_ENV" ;;
+              18) echo "SLOT=9" >> "$GITHUB_ENV" ;;
+              19) echo "SLOT=10" >> "$GITHUB_ENV" ;;
+              *) echo "Unknown schedule hour: $HOUR"; exit 1 ;;
+            esac
+          fi
+
+      - name: Run Chartino Market
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-          POST_SLOT: ${{ github.event_name == 'workflow_dispatch' && inputs.slot || (github.event.schedule == '30 4 * * *' && '1' || github.event.schedule == '30 6 * * *' && '2' || github.event.schedule == '30 8 * * *' && '3' || github.event.schedule == '30 10 * * *' && '4' || github.event.schedule == '30 12 * * *' && '5' || github.event.schedule == '30 14 * * *' && '6' || github.event.schedule == '30 16 * * *' && '7' || github.event.schedule == '30 17 * * *' && '8' || github.event.schedule == '30 18 * * *' && '9' || github.event.schedule == '30 19 * * *' && '10' || '1') }}
+        run: python bot.py
