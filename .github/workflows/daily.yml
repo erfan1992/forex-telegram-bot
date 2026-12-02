@@ -1,14 +1,27 @@
+
 name: Daily Telegram Posts
 
 on:
   workflow_dispatch:
+
+  schedule:
+    - cron: "30 4 * * *"
+    - cron: "30 6 * * *"
+    - cron: "30 8 * * *"
+    - cron: "30 10 * * *"
+    - cron: "30 12 * * *"
+    - cron: "30 14 * * *"
+    - cron: "30 16 * * *"
+    - cron: "30 17 * * *"
+    - cron: "30 18 * * *"
+    - cron: "30 19 * * *"
 
 jobs:
   publish:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Python
@@ -16,7 +29,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install requirements
         run: pip install -r requirements.txt
 
       - name: Publish Telegram post
@@ -24,3 +37,4 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          POST_SLOT: ${{ github.event.schedule == '30 4 * * *' && '1' || github.event.schedule == '30 6 * * *' && '2' || github.event.schedule == '30 8 * * *' && '3' || github.event.schedule == '30 10 * * *' && '4' || github.event.schedule == '30 12 * * *' && '5' || github.event.schedule == '30 14 * * *' && '6' || github.event.schedule == '30 16 * * *' && '7' || github.event.schedule == '30 17 * * *' && '8' || github.event.schedule == '30 18 * * *' && '9' || '10' }}
