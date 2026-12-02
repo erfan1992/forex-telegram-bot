@@ -1,7 +1,8 @@
-
 import os
 import io
 import logging
+from datetime import datetime, timezone
+
 import requests
 import pandas as pd
 import matplotlib
@@ -27,7 +28,6 @@ MARKETS = {
     3: {"name": "BITCOIN (BTC/USDT)", "symbol": "BTCUSDT", "source": "binance"},
     4: {"name": "ETHEREUM (ETH/USDT)", "symbol": "ETHUSDT", "source": "binance"},
 }
-
 TIMEFRAMES = ["5m", "15m", "1h", "4h"]
 
 NEWS_FEEDS = [
@@ -60,29 +60,24 @@ def fetch_binance(symbol, interval):
     response = requests.get(
         BINANCE_URL,
         params={"symbol": symbol, "interval": interval, "limit": 200},
-        timeout=25
+        timeout=25,
     )
     response.raise_for_status()
     rows = response.json()
-
     if not rows:
-        raise RuntimeError("Binance returned no candles")
+        raise RuntimeError(f"Binance returned no candles for {symbol} {interval}")
 
     df = pd.DataFrame(rows, columns=[
         "time", "open", "high", "low", "close", "volume",
         "close_time", "quote_volume", "trades",
-        "taker_buy", "taker_buy_quote", "ignore"
+        "taker_buy", "taker_buy_quote", "ignore",
     ])
-
     df["time"] = pd.to_datetime(df["time"], unit="ms", utc=True)
-
     for col in ["open", "high", "low", "close", "volume"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # Exclude a candle that has not closed yet.
     now_ms = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)
-    df = df[df["close_time"] < now_ms]
-
+    df = df[df["close_time"].astype("int64") < now_ms]
     df = df.set_index("time")
     return df[["open", "high", "low", "close", "volume"]].dropna()
 
@@ -99,18 +94,17 @@ def fetch_yahoo(symbol, interval):
         YAHOO_URL + requests.utils.quote(symbol, safe=""),
         params={"range": period, "interval": yahoo_interval},
         headers={"User-Agent": "Mozilla/5.0"},
-        timeout=25
+        timeout=25,
     )
     response.raise_for_status()
-
     results = response.json().get("chart", {}).get("result")
     if not results:
-        raise RuntimeError(f"No Yahoo data for {symbol}")
+        error = response.json().get("chart", {}).get("error")
+        raise RuntimeError(f"No Yahoo data for {symbol}: {error}")
 
     item = results[0]
     quote = item["indicators"]["quote"][0]
     timestamps = item.get("timestamp", [])
-
     df = pd.DataFrame({
         "open": quote.get("open", []),
         "high": quote.get("high", []),
@@ -120,20 +114,14 @@ def fetch_yahoo(symbol, interval):
     }, index=pd.to_datetime(timestamps, unit="s", utc=True))
 
     df = df.dropna(subset=["open", "high", "low", "close"])
-
-    # Conservatively omit the latest Yahoo intraday candle.
     if len(df) > 1:
-        df = df.iloc[:-1]
+        df = df.iloc[:-1].copy()
 
     if interval == "4h":
         df = df.resample("4h").agg({
-            "open": "first",
-            "high": "max",
-            "low": "min",
-            "close": "last",
-            "volume": "sum",
+            "open": "first", "high": "max", "low": "min",
+            "close": "last", "volume": "sum",
         }).dropna(subset=["open", "high", "low", "close"])
-
     return df
 
 
@@ -144,28 +132,18 @@ def get_data(market, timeframe):
 
 
 # ==================================================
-# FRACTALS: STANDARD 5-CANDLE METHOD
+# FRACTALS: CONFIRMED 5-CANDLE METHOD
 # ==================================================
 
 def find_fractals(df):
     highs, lows = [], []
-
     for i in range(2, len(df) - 2):
         high = df["high"].iloc[i]
         low = df["low"].iloc[i]
-
-        left_highs = df["high"].iloc[i-2:i]
-        right_highs = df["high"].iloc[i+1:i+3]
-
-        left_lows = df["low"].iloc[i-2:i]
-        right_lows = df["low"].iloc[i+1:i+3]
-
-        if high > left_highs.max() and high > right_highs.max():
+        if high > df["high"].iloc[i-2:i].max() and high > df["high"].iloc[i+1:i+3].max():
             highs.append((i, float(high)))
-
-        if low < left_lows.min() and low < right_lows.min():
+        if low < df["low"].iloc[i-2:i].min() and low < df["low"].iloc[i+1:i+3].min():
             lows.append((i, float(low)))
-
     return highs, lows
 
 
@@ -176,29 +154,22 @@ def find_fractals(df):
 def line_value(p1, p2, x):
     x1, y1 = p1
     x2, y2 = p2
-
     if x2 == x1:
         return y2
-
     return y1 + ((y2 - y1) / (x2 - x1)) * (x - x1)
 
 
 def get_trendlines(highs, lows):
     down_line = None
     up_line = None
-
-    # Descending resistance line from two lower highs.
     if len(highs) >= 2:
         p1, p2 = highs[-2], highs[-1]
         if p2[0] > p1[0] and p2[1] < p1[1]:
             down_line = (p1, p2)
-
-    # Ascending support line from two higher lows.
     if len(lows) >= 2:
         p1, p2 = lows[-2], lows[-1]
         if p2[0] > p1[0] and p2[1] > p1[1]:
             up_line = (p1, p2)
-
     return down_line, up_line
 
 
@@ -207,66 +178,38 @@ def get_trendlines(highs, lows):
 # ==================================================
 
 def detect_breakouts(df, down_line, up_line):
-    result = {
-        "confirmed": None,
-        "wick": None,
-        "false": None,
-        "retest": None,
-    }
-
+    result = {"confirmed": None, "wick": None, "false": None, "retest": None}
     if len(df) < 3:
         return result
 
     i = len(df) - 1
     previous_i = i - 1
-
     current = df.iloc[i]
     previous = df.iloc[previous_i]
 
-    # Break above descending trendline.
     if down_line:
         now_line = line_value(*down_line, i)
         prev_line = line_value(*down_line, previous_i)
-
         if current["close"] > now_line and previous["close"] <= prev_line:
             result["confirmed"] = "bullish"
-
         elif current["high"] > now_line and current["close"] <= now_line:
             result["wick"] = "bullish"
-
-        if previous["high"] > prev_line and previous["close"] <= prev_line:
-            if current["close"] <= now_line:
-                result["false"] = "bullish"
-
-        if (
-            previous["close"] > prev_line
-            and current["low"] <= now_line
-            and current["close"] > now_line
-        ):
+        if previous["high"] > prev_line and previous["close"] <= prev_line and current["close"] <= now_line:
+            result["false"] = "bullish"
+        if previous["close"] > prev_line and current["low"] <= now_line and current["close"] > now_line:
             result["retest"] = "bullish"
 
-    # Break below ascending trendline.
     if up_line:
         now_line = line_value(*up_line, i)
         prev_line = line_value(*up_line, previous_i)
-
         if current["close"] < now_line and previous["close"] >= prev_line:
             result["confirmed"] = "bearish"
-
         elif current["low"] < now_line and current["close"] >= now_line:
             result["wick"] = "bearish"
-
-        if previous["low"] < prev_line and previous["close"] >= prev_line:
-            if current["close"] >= now_line:
-                result["false"] = "bearish"
-
-        if (
-            previous["close"] < prev_line
-            and current["high"] >= now_line
-            and current["close"] < now_line
-        ):
+        if previous["low"] < prev_line and previous["close"] >= prev_line and current["close"] >= now_line:
+            result["false"] = "bearish"
+        if previous["close"] < prev_line and current["high"] >= now_line and current["close"] < now_line:
             result["retest"] = "bearish"
-
     return result
 
 
@@ -276,88 +219,55 @@ def detect_breakouts(df, down_line, up_line):
 
 def draw_candles(ax, df):
     dates = mdates.date2num(df.index.to_pydatetime())
-
     width = (dates[1] - dates[0]) * 0.65 if len(dates) > 1 else 0.0005
-
     for x, (_, row) in zip(dates, df.iterrows()):
         color = "#32d6a0" if row["close"] >= row["open"] else "#ff5c79"
-
         ax.vlines(x, row["low"], row["high"], color=color, linewidth=0.8)
-
         bottom = min(row["open"], row["close"])
         height = abs(row["close"] - row["open"])
         if height == 0:
             height = max(abs(row["close"]) * 0.00001, 0.000001)
-
         ax.add_patch(Rectangle(
-            (x - width / 2, bottom),
-            width,
-            height,
-            facecolor=color,
-            edgecolor=color,
-            linewidth=0.5
+            (x - width / 2, bottom), width, height,
+            facecolor=color, edgecolor=color, linewidth=0.5,
         ))
 
 
 def draw_fractals(ax, highs, lows, dates):
+    # High fractal = downward triangle; low fractal = upward triangle.
     for i, price in highs:
-        ax.scatter(dates[i], price, marker="v", s=35,
-                   color="#ff596e", zorder=6)
-
+        ax.scatter(dates[i], price, marker="v", s=35, color="#ff596e", zorder=6)
     for i, price in lows:
-        ax.scatter(dates[i], price, marker="^", s=35,
-                   color="#35d6a0", zorder=6)
+        ax.scatter(dates[i], price, marker="^", s=35, color="#35d6a0", zorder=6)
 
 
 def draw_trendline(ax, df, dates, trendline, color, label):
     if not trendline:
         return
-
     p1, p2 = trendline
-    x1 = p1[0]
-    x2 = len(df) - 1
-
-    y1 = line_value(p1, p2, x1)
-    y2 = line_value(p1, p2, x2)
-
+    x1, x2 = p1[0], len(df) - 1
     ax.plot(
         [dates[x1], dates[x2]],
-        [y1, y2],
-        color=color,
-        linewidth=1.7,
-        label=label,
-        zorder=4
+        [line_value(p1, p2, x1), line_value(p1, p2, x2)],
+        color=color, linewidth=1.7, label=label, zorder=4,
     )
 
 
 def draw_breakout_markers(ax, df, dates, signals):
     i = len(df) - 1
-    row = df.iloc[i]
-    x = dates[i]
-
+    row, x = df.iloc[i], dates[i]
     if signals["wick"] == "bullish":
-        ax.scatter(x, row["high"], color="#ffd447",
-                   marker="*", s=110, zorder=9)
-
+        ax.scatter(x, row["high"], color="#ffd447", marker="*", s=110, zorder=9)
     elif signals["wick"] == "bearish":
-        ax.scatter(x, row["low"], color="#ffd447",
-                   marker="*", s=110, zorder=9)
-
+        ax.scatter(x, row["low"], color="#ffd447", marker="*", s=110, zorder=9)
     if signals["confirmed"] == "bullish":
-        ax.scatter(x, row["low"], color="#00ff88",
-                   marker="^", s=100, zorder=10)
-
+        ax.scatter(x, row["low"], color="#00ff88", marker="^", s=100, zorder=10)
     elif signals["confirmed"] == "bearish":
-        ax.scatter(x, row["high"], color="#ff3155",
-                   marker="v", s=100, zorder=10)
-
+        ax.scatter(x, row["high"], color="#ff3155", marker="v", s=100, zorder=10)
     if signals["false"]:
-        ax.scatter(x, row["close"], color="#ffb347",
-                   marker="X", s=90, zorder=10)
-
+        ax.scatter(x, row["close"], color="#ffb347", marker="X", s=90, zorder=10)
     if signals["retest"]:
-        ax.scatter(x, row["close"], color="#40c4ff",
-                   marker="D", s=70, zorder=10)
+        ax.scatter(x, row["close"], color="#40c4ff", marker="D", s=70, zorder=10)
 
 
 # ==================================================
@@ -367,90 +277,62 @@ def draw_breakout_markers(ax, df, dates, signals):
 def make_chart(market):
     fig, axes = plt.subplots(2, 2, figsize=(15, 9))
     fig.patch.set_facecolor("#0b1220")
-
     last_price = None
     timeframe_signals = {}
 
     for ax, timeframe in zip(axes.flatten(), TIMEFRAMES):
         df = get_data(market, timeframe).tail(150).copy()
-
-        if len(df) < 15:
-            raise RuntimeError(f"Not enough data for {timeframe}")
+        if len(df) < 55:
+            raise RuntimeError(f"Not enough data for {timeframe}: {len(df)} candles")
 
         df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
         df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
-
         highs, lows = find_fractals(df)
         down_line, up_line = get_trendlines(highs, lows)
         signals = detect_breakouts(df, down_line, up_line)
-
         timeframe_signals[timeframe] = signals
 
         draw_candles(ax, df)
         dates = mdates.date2num(df.index.to_pydatetime())
-
-        ax.plot(dates, df["ema20"], color="#f5b942",
-                linewidth=1, label="EMA20")
-
-        ax.plot(dates, df["ema50"], color="#71d7a5",
-                linewidth=1, label="EMA50")
+        ax.plot(dates, df["ema20"], color="#f5b942", linewidth=1, label="EMA20")
+        ax.plot(dates, df["ema50"], color="#71d7a5", linewidth=1, label="EMA50")
 
         support = df["low"].tail(24).min()
         resistance = df["high"].tail(24).max()
-
-        ax.axhline(resistance, color="#ff596e",
-                   linestyle="--", linewidth=0.7)
-
-        ax.axhline(support, color="#48d6bd",
-                   linestyle="--", linewidth=0.7)
+        ax.axhline(resistance, color="#ff596e", linestyle="--", linewidth=0.7, label="Resistance")
+        ax.axhline(support, color="#48d6bd", linestyle="--", linewidth=0.7, label="Support")
 
         draw_fractals(ax, highs, lows, dates)
-
-        draw_trendline(ax, df, dates, down_line,
-                       "#ff596e", "Down Trendline")
-
-        draw_trendline(ax, df, dates, up_line,
-                       "#35d6a0", "Up Trendline")
-
+        draw_trendline(ax, df, dates, down_line, "#ff596e", "Down Trendline")
+        draw_trendline(ax, df, dates, up_line, "#35d6a0", "Up Trendline")
         draw_breakout_markers(ax, df, dates, signals)
 
-        ax.set_title(timeframe.upper(), color="#f5c75e",
-                     loc="left", fontsize=9)
-
+        ax.set_title(timeframe.upper(), color="#f5c75e", loc="left", fontsize=9)
         ax.set_facecolor("#121d2e")
         ax.grid(True, color="#26354a", linewidth=0.4)
         ax.tick_params(colors="#b7c4d5", labelsize=6)
         ax.xaxis_date()
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
-
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M"))
         for spine in ax.spines.values():
             spine.set_color("#26354a")
-
-        ax.legend(loc="upper left", fontsize=5,
-                  facecolor="#121d2e", edgecolor="#26354a",
-                  labelcolor="white")
-
+        ax.legend(loc="upper left", fontsize=5, facecolor="#121d2e",
+                  edgecolor="#26354a", labelcolor="white")
         last_price = float(df["close"].iloc[-1])
 
     fig.suptitle(
         f"{market['name']} | {last_price:.5f}",
-        color="#f5c75e", fontsize=15, fontweight="bold"
+        color="#f5c75e", fontsize=15, fontweight="bold",
     )
-
     fig.text(
         0.5, 0.025,
         "Chartino Market | Fractals | Trendlines | Breakouts | EMA20 / EMA50",
-        ha="center", color="#c5d0df", fontsize=8
+        ha="center", color="#c5d0df", fontsize=8,
     )
-
     plt.tight_layout(rect=[0, 0.05, 1, 0.94])
-
     image = io.BytesIO()
-    fig.savefig(image, format="png", dpi=150,
-                facecolor=fig.get_facecolor())
+    fig.savefig(image, format="png", dpi=150, facecolor=fig.get_facecolor())
     plt.close(fig)
     image.seek(0)
-
     return image, last_price, timeframe_signals
 
 
@@ -460,14 +342,14 @@ def make_chart(market):
 
 def analyze_market(market, timeframe_signals):
     df = get_data(market, "1h").tail(100).copy()
-
+    if len(df) < 50:
+        raise RuntimeError("Not enough 1h data for analysis")
     df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
     df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
 
     price = float(df["close"].iloc[-1])
     ema20 = float(df["ema20"].iloc[-1])
     ema50 = float(df["ema50"].iloc[-1])
-
     support = float(df["low"].tail(24).min())
     resistance = float(df["high"].tail(24).max())
 
@@ -487,47 +369,36 @@ def analyze_market(market, timeframe_signals):
         f"🔵 EMA50: {ema50:.5f}\n\n"
         f"🟢 حمایت مهم: {support:.5f}\n"
         f"🔴 مقاومت مهم: {resistance:.5f}\n\n"
-        f"━━━━━━━━━━━━━━\n"
-        f"📐 بررسی فرکتال و خط روند:\n"
+        f"━━━━━━━━━━━━━━\n📐 بررسی فرکتال و خط روند:\n"
     )
 
     for timeframe in TIMEFRAMES:
         signals = timeframe_signals.get(timeframe, {})
-
         message += f"\n⏱ تایم‌فریم {timeframe.upper()}:\n"
-
         if signals.get("confirmed") == "bullish":
             message += "🟢 شکست صعودی خط روند تأیید شد.\n"
-
         elif signals.get("confirmed") == "bearish":
             message += "🔴 شکست نزولی خط روند تأیید شد.\n"
-
         elif signals.get("wick") == "bullish":
             message += "🟡 سایه کندل از خط روند نزولی عبور کرده؛ شکست تأیید نشده.\n"
-
         elif signals.get("wick") == "bearish":
             message += "🟡 سایه کندل از خط روند صعودی عبور کرده؛ شکست تأیید نشده.\n"
-
         elif signals.get("false") == "bullish":
             message += "⚠️ نشانه شکست صعودی ناموفق مشاهده شد.\n"
-
         elif signals.get("false") == "bearish":
             message += "⚠️ نشانه شکست نزولی ناموفق مشاهده شد.\n"
-
         elif signals.get("retest") == "bullish":
             message += "🔵 پولبک به خط روند شکسته‌شده از بالا مشاهده شد.\n"
-
         elif signals.get("retest") == "bearish":
             message += "🔵 پولبک به خط روند شکسته‌شده از پایین مشاهده شد.\n"
-
         else:
             message += "⚪ شکست یا پولبک تازه‌ای شناسایی نشد.\n"
 
     message += (
         "\n━━━━━━━━━━━━━━\n"
         "📌 راهنمای علائم نمودار:\n"
-        "🔺 فرکتال سقف\n"
-        "🔻 فرکتال کف\n"
+        "🔻 مثلث قرمز: فرکتال سقف\n"
+        "🔺 مثلث سبز: فرکتال کف\n"
         "🔴 خط روند نزولی\n"
         "🟢 خط روند صعودی\n"
         "🟡 عبور سایه، بدون تأیید شکست\n"
@@ -539,7 +410,6 @@ def analyze_market(market, timeframe_signals):
         "🛡 مدیریت ریسک را فراموش نکن.\n\n"
         "© Chartino Market"
     )
-
     return message
 
 
@@ -547,33 +417,39 @@ def analyze_market(market, timeframe_signals):
 # TELEGRAM
 # ==================================================
 
-def send_message(message):
+def telegram_post(method, *, data=None, files=None, timeout=60):
     response = requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+        f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+        data=data,
+        files=files,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram API error: {payload}")
+    return payload
+
+
+def send_message(message):
+    telegram_post(
+        "sendMessage",
         data={
             "chat_id": CHANNEL_ID,
             "text": message,
-            "disable_web_page_preview": True
+            "disable_web_page_preview": True,
         },
-        timeout=30
+        timeout=30,
     )
-    response.raise_for_status()
-
-    if not response.json().get("ok"):
-        raise RuntimeError(response.text)
 
 
 def send_photo(image, caption):
-    response = requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+    telegram_post(
+        "sendPhoto",
         data={"chat_id": CHANNEL_ID, "caption": caption[:1000]},
-        files={"photo": ("chart.png", image, "image/png")},
-        timeout=60
+        files={"photo": ("chart.png", image.getvalue(), "image/png")},
+        timeout=60,
     )
-    response.raise_for_status()
-
-    if not response.json().get("ok"):
-        raise RuntimeError(response.text)
 
 
 # ==================================================
@@ -582,9 +458,7 @@ def send_photo(image, caption):
 
 def publish_market(slot):
     market = MARKETS[slot]
-
     image, price, signals = make_chart(market)
-
     caption = (
         f"📊 Chartino Market | {market['name']}\n"
         f"💰 آخرین قیمت دریافت‌شده: {price:.5f}\n"
@@ -592,7 +466,6 @@ def publish_market(slot):
         f"📈 EMA20 / EMA50\n"
         f"⏱ M5 | M15 | H1 | H4"
     )
-
     send_photo(image, caption)
     send_message(analyze_market(market, signals))
 
@@ -603,56 +476,41 @@ def publish_market(slot):
 
 def get_news():
     articles = []
-
     for url in NEWS_FEEDS:
         try:
             feed = feedparser.parse(url)
-
             for entry in feed.entries[:5]:
                 title = entry.get("title", "").strip()
                 summary = entry.get("summary", "").strip()
                 link = entry.get("link", "").strip()
-
                 if title:
-                    articles.append({
-                        "title": title,
-                        "summary": summary[:500],
-                        "link": link
-                    })
-
+                    articles.append({"title": title, "summary": summary[:500], "link": link})
         except Exception as exc:
             logging.warning("RSS error: %s", exc)
-
     return articles
 
 
 def news_impact(title, summary):
     text = (title + " " + summary).lower()
-
     if any(w in text for w in [
         "inflation", "cpi", "interest rate", "fed",
-        "federal reserve", "jobs", "payroll"
+        "federal reserve", "jobs", "payroll",
     ]):
         return (
             "📊 این خبر ممکن است انتظارات نرخ بهره و ارزش دلار را تغییر دهد. "
             "تقویت انتظارات افزایش نرخ بهره می‌تواند از دلار حمایت کند؛ "
             "اما واکنش واقعی به جزئیات خبر و انتظارات قبلی بستگی دارد."
         )
-
     if any(w in text for w in ["gold", "bullion", "treasury yield"]):
         return (
             "🥇 طلا ممکن است به تغییرات دلار، بازده اوراق و انتظارات نرخ بهره واکنش نشان دهد. "
             "جهت اثر قطعی نیست و باید رفتار قیمت بررسی شود."
         )
-
-    if any(w in text for [
-        "bitcoin", "crypto", "ethereum", "sec", "etf"
-    ]):
+    if any(w in text for w in ["bitcoin", "crypto", "ethereum", "sec", "etf"]):
         return (
             "₿ این خبر ممکن است بر احساسات بازار رمزارزها و نوسان BTC و ETH اثر بگذارد. "
             "شدت اثر به جزئیات خبر و واکنش معامله‌گران بستگی دارد."
         )
-
     return (
         "🌍 اثر این خبر هنوز مشخص نیست. "
         "واکنش دلار، طلا، یورو و رمزارزها باید بررسی شود."
@@ -661,13 +519,10 @@ def news_impact(title, summary):
 
 def publish_news():
     articles = get_news()
-
     if not articles:
         send_message("📰 خبر تازه‌ای از فیدهای بررسی‌شده دریافت نشد.")
         return
-
     article = articles[0]
-
     send_message(
         f"📰 خبر بازار | Chartino Market\n\n"
         f"🔹 {article['title']}\n\n"
@@ -680,29 +535,28 @@ def publish_news():
 
 def publish_news_category(category):
     articles = get_news()
-
     keywords = {
         "crypto": ["bitcoin", "crypto", "ethereum", "blockchain", "digital asset"],
         "europe": ["europe", "euro", "ecb", "eurozone", "germany", "france"],
-        "usa": ["usa", "united states", "fed", "federal reserve", "dollar", "treasury"]
+        "usa": ["usa", "united states", "fed", "federal reserve", "dollar", "treasury"],
     }
+    if category not in keywords:
+        raise ValueError(f"Unknown news category: {category}")
 
     filtered = [
-        a for a in articles
-        if any(k in (a["title"] + " " + a["summary"]).lower()
-               for k in keywords[category])
+        article for article in articles
+        if any(word in (article["title"] + " " + article["summary"]).lower()
+               for word in keywords[category])
     ]
-
     if not filtered:
         send_message(f"📰 خبر مرتبط با {category.upper()} در فیدهای بررسی‌شده پیدا نشد.")
         return
 
     article = filtered[0]
-
     send_message(
         f"📰 خبر بازار | {category.upper()}\n\n"
         f"🔹 {article['title']}\n\n"
-        f"📝 {article['summary']}\n\n"
+        f"📝 {article['summary'] or 'خلاصه در منبع موجود نبود.'}\n\n"
         f"📊 تحلیل اثر احتمالی:\n"
         f"{news_impact(article['title'], article['summary'])}\n\n"
         f"⚠️ این تفسیر قطعی نیست.\n"
@@ -721,16 +575,11 @@ def lesson_for_today():
 
 def publish_lesson():
     title, explanation, exercise = lesson_for_today()
-
     try:
-        image, price, _ = make_chart(MARKETS[1])
-        send_photo(
-            image,
-            f"🎓 آموزش روزانه Chartino Market\n📚 موضوع: {title}"
-        )
+        image, _, _ = make_chart(MARKETS[1])
+        send_photo(image, f"🎓 آموزش روزانه Chartino Market\n📚 موضوع: {title}")
     except Exception as exc:
         logging.warning("Lesson chart failed: %s", exc)
-
     send_message(
         f"🎓 آموزش پرایس اکشن\n"
         f"📚 موضوع: {title}\n\n"
@@ -742,8 +591,7 @@ def publish_lesson():
 
 
 def publish_exercise():
-    title, explanation, exercise = lesson_for_today()
-
+    title, _, exercise = lesson_for_today()
     send_message(
         f"✍️ تمرین روزانه Chartino Market\n"
         f"📚 موضوع: {title}\n\n"
@@ -758,30 +606,22 @@ def publish_exercise():
 
 def main():
     slot = int(os.getenv("SLOT", "1"))
-
     logging.info("Starting Chartino Market. Slot=%s", slot)
 
     if slot in MARKETS:
         publish_market(slot)
-
     elif slot == 5:
         publish_news()
-
     elif slot == 6:
         publish_news_category("europe")
-
     elif slot == 7:
         publish_news_category("usa")
-
     elif slot == 8:
         publish_news_category("crypto")
-
     elif slot == 9:
         publish_lesson()
-
     elif slot == 10:
         publish_exercise()
-
     else:
         raise ValueError("SLOT must be between 1 and 10")
 
