@@ -132,23 +132,7 @@ def get_data(market, timeframe):
 
 
 # ==================================================
-# FRACTALS: CONFIRMED 5-CANDLE METHOD
-# ==================================================
-
-def find_fractals(df):
-    highs, lows = [], []
-    for i in range(2, len(df) - 2):
-        high = df["high"].iloc[i]
-        low = df["low"].iloc[i]
-        if high > df["high"].iloc[i-2:i].max() and high > df["high"].iloc[i+1:i+3].max():
-            highs.append((i, float(high)))
-        if low < df["low"].iloc[i-2:i].min() and low < df["low"].iloc[i+1:i+3].min():
-            lows.append((i, float(low)))
-    return highs, lows
-
-
-# ==================================================
-# TRENDLINES
+# TRENDLINES (LOCAL PIVOTS)
 # ==================================================
 
 def line_value(p1, p2, x):
@@ -159,17 +143,49 @@ def line_value(p1, p2, x):
     return y1 + ((y2 - y1) / (x2 - x1)) * (x - x1)
 
 
-def get_trendlines(highs, lows):
-    down_line = None
-    up_line = None
-    if len(highs) >= 2:
-        p1, p2 = highs[-2], highs[-1]
-        if p2[0] > p1[0] and p2[1] < p1[1]:
-            down_line = (p1, p2)
-    if len(lows) >= 2:
-        p1, p2 = lows[-2], lows[-1]
-        if p2[0] > p1[0] and p2[1] > p1[1]:
-            up_line = (p1, p2)
+def find_local_pivots(df, left=2, right=2):
+    """
+    پیوت محلی سقف: high[i] از left کندل قبل و right کندل بعد بزرگ‌تر باشه.
+    پیوت محلی کف:  low[i]  از left کندل قبل و right کندل بعد کوچک‌تر باشه.
+    خروجی: لیست (index, price) برای سقف‌ها و کف‌ها.
+    """
+    highs, lows = [], []
+    n = len(df)
+    highs_arr = df["high"].to_numpy()
+    lows_arr = df["low"].to_numpy()
+
+    for i in range(left, n - right):
+        window_h = highs_arr[i - left:i + right + 1]
+        window_l = lows_arr[i - left:i + right + 1]
+        if highs_arr[i] == window_h.max() and (window_h == highs_arr[i]).sum() == 1:
+            highs.append((i, float(highs_arr[i])))
+        if lows_arr[i] == window_l.min() and (window_l == lows_arr[i]).sum() == 1:
+            lows.append((i, float(lows_arr[i])))
+    return highs, lows
+
+
+def get_trendlines(df):
+    """
+    خط روند نزولی: دو پیوت سقف آخر که دومی پایین‌تر و راست‌تر باشه.
+    خط روند صعودی: دو پیوت کف آخر که دومی بالاتر و راست‌تر باشه.
+    اگر شرط شیب برقرار نبود، عقب‌تر می‌گردیم تا جفت معتبر پیدا شود.
+    """
+    highs, lows = find_local_pivots(df)
+
+    def pick_pair(points, need_descending):
+        for gap in range(1, len(points)):
+            p2 = points[-1]
+            p1 = points[-1 - gap]
+            if p2[0] <= p1[0]:
+                continue
+            if need_descending and p2[1] < p1[1]:
+                return p1, p2
+            if not need_descending and p2[1] > p1[1]:
+                return p1, p2
+        return None
+
+    down_line = pick_pair(highs, need_descending=True) if len(highs) >= 2 else None
+    up_line = pick_pair(lows, need_descending=False) if len(lows) >= 2 else None
     return down_line, up_line
 
 
@@ -233,14 +249,6 @@ def draw_candles(ax, df):
         ))
 
 
-def draw_fractals(ax, highs, lows, dates):
-    # High fractal = downward triangle; low fractal = upward triangle.
-    for i, price in highs:
-        ax.scatter(dates[i], price, marker="v", s=35, color="#ff596e", zorder=6)
-    for i, price in lows:
-        ax.scatter(dates[i], price, marker="^", s=35, color="#35d6a0", zorder=6)
-
-
 def draw_trendline(ax, df, dates, trendline, color, label):
     if not trendline:
         return
@@ -287,8 +295,7 @@ def make_chart(market):
 
         df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
         df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
-        highs, lows = find_fractals(df)
-        down_line, up_line = get_trendlines(highs, lows)
+        down_line, up_line = get_trendlines(df)
         signals = detect_breakouts(df, down_line, up_line)
         timeframe_signals[timeframe] = signals
 
@@ -302,7 +309,6 @@ def make_chart(market):
         ax.axhline(resistance, color="#ff596e", linestyle="--", linewidth=0.7, label="Resistance")
         ax.axhline(support, color="#48d6bd", linestyle="--", linewidth=0.7, label="Support")
 
-        draw_fractals(ax, highs, lows, dates)
         draw_trendline(ax, df, dates, down_line, "#ff596e", "Down Trendline")
         draw_trendline(ax, df, dates, up_line, "#35d6a0", "Up Trendline")
         draw_breakout_markers(ax, df, dates, signals)
@@ -325,7 +331,7 @@ def make_chart(market):
     )
     fig.text(
         0.5, 0.025,
-        "Chartino Market | Fractals | Trendlines | Breakouts | EMA20 / EMA50",
+        "Chartino Market | Trendlines | Breakouts | EMA20 / EMA50",
         ha="center", color="#c5d0df", fontsize=8,
     )
     plt.tight_layout(rect=[0, 0.05, 1, 0.94])
@@ -369,7 +375,7 @@ def analyze_market(market, timeframe_signals):
         f"🔵 EMA50: {ema50:.5f}\n\n"
         f"🟢 حمایت مهم: {support:.5f}\n"
         f"🔴 مقاومت مهم: {resistance:.5f}\n\n"
-        f"━━━━━━━━━━━━━━\n📐 بررسی فرکتال و خط روند:\n"
+        f"━━━━━━━━━━━━━━\n📐 بررسی خط روند:\n"
     )
 
     for timeframe in TIMEFRAMES:
@@ -396,16 +402,6 @@ def analyze_market(market, timeframe_signals):
 
     message += (
         "\n━━━━━━━━━━━━━━\n"
-        "📌 راهنمای علائم نمودار:\n"
-        "🔻 مثلث قرمز: فرکتال سقف\n"
-        "🔺 مثلث سبز: فرکتال کف\n"
-        "🔴 خط روند نزولی\n"
-        "🟢 خط روند صعودی\n"
-        "🟡 عبور سایه، بدون تأیید شکست\n"
-        "🟢 شکست صعودی تأییدشده\n"
-        "🔴 شکست نزولی تأییدشده\n"
-        "⚠️ شکست ناموفق احتمالی\n"
-        "🔵 پولبک احتمالی\n\n"
         "⚠️ این تحلیل الگوریتمی است و سیگنال قطعی خرید یا فروش نیست.\n"
         "🛡 مدیریت ریسک را فراموش نکن.\n\n"
         "© Chartino Market"
@@ -462,7 +458,7 @@ def publish_market(slot):
     caption = (
         f"📊 Chartino Market | {market['name']}\n"
         f"💰 آخرین قیمت دریافت‌شده: {price:.5f}\n"
-        f"📐 فرکتال و خطوط روند\n"
+        f"📐 خطوط روند\n"
         f"📈 EMA20 / EMA50\n"
         f"⏱ M5 | M15 | H1 | H4"
     )
