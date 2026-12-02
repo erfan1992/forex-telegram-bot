@@ -1,8 +1,26 @@
 
-name: Daily Telegram Posts
+name: Chartino Market Bot
 
 on:
   workflow_dispatch:
+    inputs:
+      slot:
+        description: "شماره پست برای اجرای آزمایشی"
+        required: true
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+          - "6"
+          - "7"
+          - "8"
+          - "9"
+          - "10"
+        default: "1"
+
   schedule:
     - cron: "30 4 * * *"
     - cron: "30 6 * * *"
@@ -28,12 +46,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install requirements
+      - name: Install libraries
         run: pip install -r requirements.txt
 
-      - name: Publish Telegram post
+      - name: Publish to Telegram
         run: python bot.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-          POST_SLOT: ${{ github.event.schedule == '30 4 * * *' && '1' || github.event.schedule == '30 6 * * *' && '2' || github.event.schedule == '30 8 * * *' && '3' || github.event.schedule == '30 10 * * *' && '4' || github.event.schedule == '30 12 * * *' && '5' || github.event.schedule == '30 14 * * *' && '6' || github.event.schedule == '30 16 * * *' && '7' || github.event.schedule == '30 17 * * *' && '8' || github.event.schedule == '30 18 * * *' && '9' || github.event.schedule == '30 19 * * *' && '10' || '1' }}
+          POST_SLOT: ${{ github.event_name == 'workflow_dispatch' && inputs.slot || (github.event.schedule == '30 4 * * *' && '1' || github.event.schedule == '30 6 * * *' && '2' || github.event.schedule == '30 8 * * *' && '3' || github.event.schedule == '30 10 * * *' && '4' || github.event.schedule == '30 12 * * *' && '5' || github.event.schedule == '30 14 * * *' && '6' || github.event.schedule == '30 16 * * *' && '7' || github.event.schedule == '30 17 * * *' && '8' || github.event.schedule == '30 18 * * *' && '9' || github.event.schedule == '30 19 * * *' && '10' || '1') }}
