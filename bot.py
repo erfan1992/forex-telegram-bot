@@ -1,209 +1,174 @@
 
 import os
+import io
+import html
+import logging
+from datetime import datetime, timezone
+
 import requests
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from matplotlib.patches import Rectangle
 import feedparser
 
-from datetime import datetime, timezone
-from matplotlib.patches import Rectangle
-
-# =========================
-# TELEGRAM SETTINGS
-# =========================
+# ---------------- CONFIG ----------------
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 
-HEADERS = {"User-Agent": "ChartinoMarket/1.0"}
-
-# =========================
-# MARKET SYMBOLS
-# =========================
-
-MARKETS = {
-    1: ("EURUSD=X", "EUR/USD", "forex"),
-    2: ("GC=F", "GOLD", "forex"),
-    3: ("BTCUSDT", "BTC/USDT", "crypto"),
-    4: ("ETHUSDT", "ETH/USDT", "crypto"),
-}
-
-# =========================
-# DAILY EDUCATION
-# Original explanations of Al Brooks
-# price-action concepts
-# =========================
-
-LESSONS = [
-    {
-        "title": "کندل سیگنال",
-        "lesson": "کندل سیگنال، کندلی است که معامله‌گر پس از مشاهده آن احتمال ورود به معامله را بررسی می‌کند. محل بسته‌شدن، اندازه بدنه و جایگاه کندل در ساختار بازار اهمیت دارند.",
-        "exercise": "در نمودار EUR/USD سه کندل سیگنال پیدا کن. کدام‌یک بسته‌شدن قوی‌تری دارد؟ دلیل خود را توضیح بده."
-    },
-    {
-        "title": "کندل روند",
-        "lesson": "کندل روند معمولاً بدنه نسبتاً بزرگی دارد و نزدیک سقف یا کف خود بسته می‌شود. این ویژگی می‌تواند نشانه قدرت نسبی خریداران یا فروشندگان باشد.",
-        "exercise": "یک کندل صعودی و یک کندل نزولی قوی پیدا کن. محل بسته‌شدن آن‌ها را با هم مقایسه کن."
-    },
-    {
-        "title": "پولبک",
-        "lesson": "پولبک حرکت موقت قیمت در خلاف جهت روند است. معامله‌گر بررسی می‌کند آیا حرکت اصلاحی ضعیف‌تر از حرکت اصلی است یا نشانه تغییر روند دیده می‌شود.",
-        "exercise": "یک روند صعودی پیدا کن و اولین پولبک آن را مشخص کن. چه نشانه‌ای از بازگشت خریداران می‌بینی؟"
-    },
-    {
-        "title": "شکست حمایت و مقاومت",
-        "lesson": "شکست زمانی رخ می‌دهد که قیمت از یک سطح یا محدوده مهم عبور کند. هر شکست موفق نیست و باید احتمال شکست ناموفق را هم بررسی کرد.",
-        "exercise": "یک شکست مقاومت پیدا کن. آیا قیمت بالای مقاومت باقی مانده یا دوباره به محدوده برگشته است؟"
-    },
-    {
-        "title": "شکست ناموفق",
-        "lesson": "وقتی قیمت از سطحی عبور می‌کند اما نمی‌تواند در آن سوی سطح باقی بماند، احتمال شکست ناموفق مطرح می‌شود. واکنش بعد از شکست اهمیت زیادی دارد.",
-        "exercise": "یک شکست ناموفق در نمودار پیدا کن و نقطه‌ای را مشخص کن که شکست اعتبار خود را از دست داده است."
-    },
-    {
-        "title": "سقف و کف دوقلو",
-        "lesson": "در سقف یا کف دوقلو، قیمت دو بار به ناحیه‌ای نزدیک واکنش نشان می‌دهد. این الگو می‌تواند نشانه ضعف حرکت قبلی باشد، اما به‌تنهایی تأیید برگشت نیست.",
-        "exercise": "یک سقف دوقلو یا کف دوقلو پیدا کن. آیا شکست خط میانی یا تأیید دیگری مشاهده می‌کنی؟"
-    },
-    {
-        "title": "محدوده معاملاتی",
-        "lesson": "در محدوده معاملاتی، قیمت بین حمایت و مقاومت حرکت می‌کند و روند مشخصی ندارد. معامله در میانه محدوده معمولاً موقعیت جذابی ایجاد نمی‌کند.",
-        "exercise": "یک محدوده معاملاتی رسم کن و سقف، کف و میانه آن را مشخص کن."
-    },
-    {
-        "title": "خط روند",
-        "lesson": "خط روند برای نمایش جهت حرکت بازار به کار می‌رود. شکست خط روند به‌تنهایی به معنی تغییر قطعی روند نیست و باید ساختار قیمت نیز بررسی شود.",
-        "exercise": "روی نمودار سه کف بالاتر در یک روند صعودی مشخص کن و خط روند را رسم کن."
-    },
-    {
-        "title": "گپ قیمتی",
-        "lesson": "گپ یا فاصله قیمتی می‌تواند در اثر تغییر سریع انتظارات بازار یا بازگشایی بازار ایجاد شود. رفتار قیمت پس از گپ برای تحلیل اهمیت دارد.",
-        "exercise": "یک گپ قیمتی پیدا کن و بررسی کن قیمت آن را پر کرده یا در جهت گپ ادامه داده است."
-    },
-    {
-        "title": "نسبت ریسک به بازده",
-        "lesson": "پیش از ورود باید فاصله حد ضرر و هدف سود مشخص شود. حتی تحلیل درست نیز بدون مدیریت ریسک می‌تواند به زیان منجر شود.",
-        "exercise": "برای یک معامله فرضی، Entry و Stop Loss و Target تعیین کن و نسبت ریسک به بازده را محاسبه کن."
-    },
+BINANCE_URLS = [
+    "https://data-api.binance.vision/api/v3/klines",
+    "https://api.binance.com/api/v3/klines",
 ]
 
-def current_lesson():
-    day = datetime.now(timezone.utc).date().toordinal()
-    return LESSONS[day % len(LESSONS)]
+YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
 
-# =========================
-# MARKET DATA
-# =========================
+MARKETS = {
+    1: {"name": "EUR/USD", "symbol": "EURUSD=X", "source": "yahoo"},
+    2: {"name": "GOLD FUTURES (GC=F)", "symbol": "GC=F", "source": "yahoo"},
+    3: {"name": "BITCOIN (BTC/USDT)", "symbol": "BTCUSDT", "source": "binance"},
+    4: {"name": "ETHEREUM (ETH/USDT)", "symbol": "ETHUSDT", "source": "binance"},
+}
 
-def get_binance_data(symbol, interval):
-    url = "https://data-api.binance.vision/api/v3/klines"
+TIMEFRAMES = ["5m", "15m", "1h", "4h"]
+
+NEWS_FEEDS = [
+    "https://feeds.marketwatch.com/marketwatch/topstories/",
+    "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+    "https://www.coindesk.com/arc/outboundfeeds/rss/",
+]
+
+LESSONS = [
+    ("کندل روندی", "کندل روندی بدنه نسبتاً بزرگ و سایه‌های کوچک دارد. این کندل نشان می‌دهد یک طرف بازار در آن بازه کنترل بیشتری داشته است.", "یک کندل روندی صعودی یا نزولی در نمودار پیدا کن. آیا کندل بعدی ادامه حرکت را تأیید کرده است؟"),
+    ("کندل سیگنال", "کندل سیگنال، کندلی است که معامله‌گر برای ورود احتمالی به آن توجه می‌کند. کیفیت محل تشکیل کندل به اندازه شکل ظاهری آن اهمیت دارد.", "آخرین کندل سیگنال قابل‌مشاهده را پیدا کن. آیا در نزدیکی حمایت یا مقاومت تشکیل شده است؟"),
+    ("پولبک", "پولبک بازگشت موقت قیمت در جریان یک حرکت روندی است. پولبک ضعیف می‌تواند نشانه قدرت روند قبلی باشد.", "یک روند مشخص پیدا کن و اولین پولبک آن را علامت بزن. آیا قیمت دوباره در جهت روند حرکت کرده است؟"),
+    ("حمایت و مقاومت", "حمایت ناحیه‌ای است که در آن خریداران ممکن است فعال شوند. مقاومت ناحیه‌ای است که فروشندگان ممکن است وارد شوند. این سطوح بهتر است به شکل ناحیه دیده شوند.", "دو ناحیه حمایت و دو ناحیه مقاومت روی نمودار مشخص کن."),
+    ("شکست ناموفق", "شکست ناموفق زمانی رخ می‌دهد که قیمت از یک سطح عبور کند اما نتواند بیرون آن باقی بماند و به محدوده قبلی برگردد.", "یک شکست ناموفق پیدا کن. چه نشانه‌ای نشان داد شکست دوام نداشته است؟"),
+    ("بازار رنج", "در بازار رنج، قیمت بین حمایت و مقاومت رفت‌وبرگشت می‌کند و ادامه حرکت در یک جهت مشخص نیست.", "یک محدوده رنج پیدا کن و سقف و کف آن را علامت بزن."),
+    ("فشار خرید و فروش", "توالی کندل‌ها، اندازه بدنه‌ها و محل بسته‌شدن آن‌ها می‌تواند نشانه‌ای از فشار خریداران یا فروشندگان باشد.", "در ۱۰ کندل اخیر بررسی کن کدام طرف فشار بیشتری نشان داده است."),
+    ("شکست و پولبک", "پس از شکست یک سطح مهم، قیمت گاهی برای آزمایش دوباره همان سطح برمی‌گردد. این بازگشت می‌تواند اطلاعات بیشتری درباره اعتبار شکست بدهد.", "یک شکست همراه با پولبک پیدا کن. آیا سطح شکسته‌شده نقش جدیدی گرفته است؟"),
+    ("سایه کندل", "سایه بلند می‌تواند نشان‌دهنده رد قیمت از یک ناحیه باشد؛ اما به‌تنهایی سیگنال قطعی برگشت نیست.", "یک سایه بلند پیدا کن و رفتار کندل‌های بعدی را بررسی کن."),
+    ("مدیریت ریسک", "پیش از هر معامله باید نقطه بی‌اعتبارشدن ایده، حد ضرر و اندازه موقعیت مشخص باشد. هیچ الگویی نتیجه قطعی ندارد.", "برای یک سناریوی فرضی، نقطه ورود، حد ضرر و هدف را مشخص کن. نسبت ریسک به بازده چقدر است؟"),
+]
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+
+# ---------------- DATA ----------------
+
+def fetch_binance(symbol, interval):
+    params = {"symbol": symbol, "interval": interval, "limit": 200}
+    last_error = None
+
+    for url in BINANCE_URLS:
+        try:
+            response = requests.get(url, params=params, timeout=20)
+            response.raise_for_status()
+            rows = response.json()
+
+            if not rows:
+                continue
+
+            df = pd.DataFrame(rows, columns=[
+                "time", "open", "high", "low", "close", "volume",
+                "close_time", "quote_volume", "trades",
+                "taker_buy", "taker_buy_quote", "ignore"
+            ])
+
+            df["time"] = pd.to_datetime(df["time"], unit="ms", utc=True)
+            for col in ["open", "high", "low", "close", "volume"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+
+            df = df.set_index("time")
+            return df[["open", "high", "low", "close", "volume"]].dropna()
+
+        except Exception as exc:
+            last_error = exc
+
+    raise RuntimeError(f"Binance data error: {last_error}")
+
+
+def fetch_yahoo(symbol, interval):
+    if interval == "5m":
+        yahoo_interval, period = "5m", "5d"
+    elif interval == "15m":
+        yahoo_interval, period = "15m", "1mo"
+    else:
+        yahoo_interval, period = "1h", "3mo"
+
+    url = YAHOO_URL + requests.utils.quote(symbol, safe="")
+    params = {"range": period, "interval": yahoo_interval}
+
     response = requests.get(
         url,
-        params={
-            "symbol": symbol,
-            "interval": interval,
-            "limit": 100
-        },
-        headers=HEADERS,
-        timeout=25
-    )
-    response.raise_for_status()
-
-    rows = response.json()
-    df = pd.DataFrame(rows, columns=[
-        "time", "open", "high", "low", "close",
-        "volume", "close_time", "quote_volume",
-        "trades", "buy_volume", "buy_quote_volume", "ignore"
-    ])
-
-    df["time"] = pd.to_datetime(df["time"], unit="ms", utc=True)
-    df["time"] = df["time"].dt.tz_localize(None)
-
-    for col in ["open", "high", "low", "close", "volume"]:
-        df[col] = pd.to_numeric(df[col])
-
-    return df.set_index("time")
-
-def get_yahoo_data(symbol, interval):
-    ranges = {
-        "5m": "5d",
-        "15m": "5d",
-        "1h": "1mo"
-    }
-
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-
-    response = requests.get(
-        url,
-        params={
-            "range": ranges[interval],
-            "interval": interval
-        },
-        headers=HEADERS,
+        params=params,
+        headers={"User-Agent": "Mozilla/5.0"},
         timeout=25
     )
     response.raise_for_status()
 
     result = response.json()["chart"]["result"]
     if not result:
-        raise ValueError("No Yahoo market data")
+        raise RuntimeError(f"No Yahoo data for {symbol}")
 
-    result = result[0]
-    quote = result["indicators"]["quote"][0]
+    item = result[0]
+    timestamps = item.get("timestamp", [])
+    quote = item["indicators"]["quote"][0]
 
     df = pd.DataFrame({
-        "open": quote["open"],
-        "high": quote["high"],
-        "low": quote["low"],
-        "close": quote["close"],
-        "volume": quote.get("volume")
-    })
+        "open": quote.get("open", []),
+        "high": quote.get("high", []),
+        "low": quote.get("low", []),
+        "close": quote.get("close", []),
+        "volume": quote.get("volume", []),
+    }, index=pd.to_datetime(timestamps, unit="s", utc=True))
 
-    df.index = pd.to_datetime(
-        result["timestamp"], unit="s", utc=True
-    ).tz_localize(None)
+    df = df.dropna(subset=["open", "high", "low", "close"])
 
-    return df.dropna(subset=["open", "high", "low", "close"])
-
-def get_market_data(symbol, market_type, timeframe):
-    if market_type == "crypto":
-        return get_binance_data(symbol, timeframe)
-
-    if timeframe == "4h":
-        hourly = get_yahoo_data(symbol, "1h")
-        return hourly.resample("4h").agg({
+    if interval == "4h":
+        df = df.resample("4h").agg({
             "open": "first",
             "high": "max",
             "low": "min",
             "close": "last",
-            "volume": "sum"
-        }).dropna()
+            "volume": "sum",
+        }).dropna(subset=["open", "high", "low", "close"])
 
-    return get_yahoo_data(symbol, timeframe)
+    return df
 
-# =========================
-# CANDLESTICK CHART
-# =========================
+
+def get_data(market, timeframe):
+    if market["source"] == "binance":
+        return fetch_binance(market["symbol"], timeframe)
+    return fetch_yahoo(market["symbol"], timeframe)
+
+
+# ---------------- CHART ----------------
 
 def draw_candles(ax, df):
-    if len(df) < 2:
-        return
+    if df.empty:
+        raise RuntimeError("Empty chart data")
 
     dates = mdates.date2num(df.index.to_pydatetime())
-    width = (dates[1] - dates[0]) * 0.65
+    if len(dates) > 1:
+        width = max((dates[1] - dates[0]) * 0.65, 0.00001)
+    else:
+        width = 0.0005
 
     for x, (_, row) in zip(dates, df.iterrows()):
-        color = "#20c997" if row["close"] >= row["open"] else "#ff5573"
+        rising = row["close"] >= row["open"]
+        candle_color = "#32d6a0" if rising else "#ff5c79"
 
         ax.vlines(
             x, row["low"], row["high"],
-            color=color, linewidth=1
+            color=candle_color, linewidth=0.8
         )
 
         bottom = min(row["open"], row["close"])
         height = abs(row["close"] - row["open"])
-
         if height == 0:
             height = max(abs(row["close"]) * 0.00001, 0.000001)
 
@@ -211,372 +176,340 @@ def draw_candles(ax, df):
             (x - width / 2, bottom),
             width,
             height,
-            facecolor=color,
-            edgecolor=color,
-            linewidth=0.6
+            facecolor=candle_color,
+            edgecolor=candle_color,
+            linewidth=0.5
         ))
 
-    ax.xaxis_date()
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
 
-def style_axis(ax, title):
-    ax.set_facecolor("#111e30")
-    ax.set_title(title, color="#f4c76b", loc="left", fontsize=10)
-    ax.tick_params(colors="#cbd5e1", labelsize=7)
-    ax.grid(color="#34445b", alpha=0.5, linewidth=0.5)
+def make_chart(market):
+    plt.rcParams.update({"font.size": 7})
 
-    for spine in ax.spines.values():
-        spine.set_color("#34445b")
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9))
+    fig.patch.set_facecolor("#0b1220")
 
-def add_ema(df):
-    df = df.copy()
-    df["ema20"] = df["close"].ewm(span=20).mean()
-    df["ema50"] = df["close"].ewm(span=50).mean()
-    return df
+    last_price = None
 
-def make_market_chart(symbol, title, market_type):
-    frames = ["5m", "15m", "1h", "4h"]
-    data = {}
+    for ax, timeframe in zip(axes.flatten(), TIMEFRAMES):
+        df = get_data(market, timeframe).tail(100).copy()
 
-    for frame in frames:
-        data[frame] = add_ema(
-            get_market_data(symbol, market_type, frame)
-        )
+        if len(df) < 10:
+            raise RuntimeError(f"Not enough candles for {timeframe}")
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8))
-    fig.patch.set_facecolor("#0b1422")
+        df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+        df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-    for ax, frame in zip(axes.flat, frames):
-        df = data[frame].tail(65)
         draw_candles(ax, df)
 
-        ax.plot(
-            df.index, df["ema20"],
-            color="#f5a742", linewidth=1, label="EMA 20"
-        )
-        ax.plot(
-            df.index, df["ema50"],
-            color="#55b978", linewidth=1, label="EMA 50"
-        )
+        dates = mdates.date2num(df.index.to_pydatetime())
+        ax.plot(dates, df["ema20"], color="#f5b942", linewidth=1, label="EMA 20")
+        ax.plot(dates, df["ema50"], color="#71d7a5", linewidth=1, label="EMA 50")
 
         support = df["low"].tail(24).min()
         resistance = df["high"].tail(24).max()
 
-        ax.axhline(support, color="#20c997", linestyle="--", linewidth=0.8)
-        ax.axhline(resistance, color="#ff5573", linestyle="--", linewidth=0.8)
+        ax.axhline(resistance, color="#ff596e", linestyle="--", linewidth=0.7)
+        ax.axhline(support, color="#48d6bd", linestyle="--", linewidth=0.7)
 
-        style_axis(ax, frame.upper())
-        ax.legend(
-            loc="upper left",
-            fontsize=6,
-            facecolor="#172438",
-            labelcolor="white"
-        )
+        ax.set_title(timeframe.upper(), color="#f5c75e", loc="left", fontsize=9)
+        ax.set_facecolor("#121d2e")
+        ax.grid(True, color="#26354a", linewidth=0.4)
+        ax.tick_params(colors="#b7c4d5", labelsize=6)
+        ax.xaxis_date()
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+        for spine in ax.spines.values():
+            spine.set_color("#26354a")
 
-    price = float(data["1h"]["close"].iloc[-1])
-    change = (
-        price / float(data["1h"]["close"].iloc[-2]) - 1
-    ) * 100
+        ax.legend(loc="upper left", fontsize=5, facecolor="#121d2e",
+                  edgecolor="#26354a", labelcolor="white")
+
+        last_price = float(df["close"].iloc[-1])
 
     fig.suptitle(
-        f"{title}  |  {price:.5f}  |  {change:+.2f}% ",
-        color="#f4c76b",
-        fontsize=15,
-        fontweight="bold"
+        f"{market['name']}  |  {last_price:.5f}",
+        color="#f5c75e", fontsize=15, fontweight="bold"
     )
-
     fig.text(
-        0.5, 0.015,
-        "Chartino Market  |  Candlesticks  |  EMA20 / EMA50  |  Support / Resistance",
-        color="#aab7c8",
-        ha="center",
-        fontsize=8
+        0.5, 0.025,
+        "Chartino Market | Candlesticks | EMA20 / EMA50 | Support / Resistance",
+        ha="center", color="#c5d0df", fontsize=8
     )
 
-    plt.tight_layout(rect=[0, 0.04, 1, 0.94])
-    filename = "market_chart.png"
-    plt.savefig(filename, dpi=160, facecolor=fig.get_facecolor())
+    plt.tight_layout(rect=[0, 0.05, 1, 0.94])
+
+    image = io.BytesIO()
+    fig.savefig(image, format="png", dpi=150, facecolor=fig.get_facecolor())
     plt.close(fig)
+    image.seek(0)
 
-    return filename, data, price, change
+    return image, last_price
 
-# =========================
-# MARKET ANALYSIS
-# =========================
 
-def analyze_market(title, data, price):
-    df = data["1h"]
+# ---------------- ANALYSIS ----------------
 
+def analyze_market(market):
+    df = get_data(market, "1h").tail(100).copy()
+    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
+
+    price = float(df["close"].iloc[-1])
     ema20 = float(df["ema20"].iloc[-1])
     ema50 = float(df["ema50"].iloc[-1])
 
     support = float(df["low"].tail(24).min())
     resistance = float(df["high"].tail(24).max())
 
-    direction = "صعودی" if ema20 > ema50 else "نزولی"
+    if price > ema20 > ema50:
+        trend = "صعودی"
+    elif price < ema20 < ema50:
+        trend = "نزولی"
+    else:
+        trend = "خنثی یا نامشخص"
 
-    risk = max(
-        abs(price - support),
-        abs(resistance - price),
-        abs(price * 0.002)
+    return (
+        f"📊 تحلیل تکنیکال {market['name']}\n\n"
+        f"قیمت آخرین کندل دریافت‌شده: {price:.5f}\n"
+        f"روند بر اساس EMA20 و EMA50: {trend}\n"
+        f"EMA20: {ema20:.5f}\n"
+        f"EMA50: {ema50:.5f}\n\n"
+        f"حمایت محدوده اخیر: {support:.5f}\n"
+        f"مقاومت محدوده اخیر: {resistance:.5f}\n\n"
+        "این تحلیل صرفاً یک بررسی الگوریتمی ساده است؛ "
+        "سیگنال قطعی خرید یا فروش نیست. قبل از تصمیم معاملاتی، "
+        "ساختار قیمت و مدیریت ریسک را بررسی کن."
     )
 
-    if ema20 > ema50:
-        entry = price
-        stop = entry - risk
-        targets = [entry + risk, entry + 2*risk, entry + 3*risk]
-        bias = "سناریوی صعودی تا زمانی معتبر است که ساختار حمایتی حفظ شود."
-    else:
-        entry = price
-        stop = entry + risk
-        targets = [entry - risk, entry - 2*risk, entry - 3*risk]
-        bias = "سناریوی نزولی تا زمانی معتبر است که قیمت زیر مقاومت باقی بماند."
 
-    return f"""📊 تحلیل تکنیکال {title}
+# ---------------- TELEGRAM ----------------
 
-💰 آخرین قیمت: {price:.5f}
-🕒 تایم‌فریم: M5 / M15 / H1 / H4
+def send_message(message):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    response = requests.post(
+        url,
+        data={
+            "chat_id": CHANNEL_ID,
+            "text": message,
+            "disable_web_page_preview": True,
+        },
+        timeout=30
+    )
+    response.raise_for_status()
 
-📈 جهت EMA20/EMA50: {direction}
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram error: {result}")
 
-🟢 حمایت: {support:.5f}
-🔴 مقاومت: {resistance:.5f}
 
-🎯 Entry: {entry:.5f}
-⛔ Stop Loss: {stop:.5f}
+def send_photo(image, caption):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+    response = requests.post(
+        url,
+        data={"chat_id": CHANNEL_ID, "caption": caption[:1000]},
+        files={"photo": ("chart.png", image, "image/png")},
+        timeout=60
+    )
+    response.raise_for_status()
 
-🥇 TP1: {targets[0]:.5f}
-🥈 TP2: {targets[1]:.5f}
-🥉 TP3: {targets[2]:.5f}
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram error: {result}")
 
-🔍 سناریو:
-{bias}
 
-⚠️ خروجی الگوریتمی و آزمایشی است؛
-پیش از معامله شکست یا برگشت قیمت را تأیید کنید.
-📡 Chartino Market
-"""
+# ---------------- MARKET POSTS ----------------
 
-# =========================
-# ECONOMIC NEWS RSS
-# =========================
+def publish_market(slot):
+    market = MARKETS[slot]
+    image, price = make_chart(market)
+    analysis = analyze_market(market)
 
-NEWS_FEEDS = [
-    "https://feeds.marketwatch.com/marketwatch/topstories/",
-    "https://www.cnbc.com/id/100003114/device/rss/rss.html",
-    "https://www.coindesk.com/arc/outboundfeeds/rss/"
-]
+    send_photo(
+        image,
+        f"📊 Chartino Market | {market['name']}\n"
+        f"آخرین قیمت دریافت‌شده: {price:.5f}\n"
+        "نمودار چندتایم‌فریمی"
+    )
+    send_message(analysis)
+
+
+# ---------------- NEWS ----------------
 
 def get_news():
     articles = []
 
-    for url in NEWS_FEEDS:
+    for feed_url in NEWS_FEEDS:
         try:
-            feed = feedparser.parse(url)
-            for item in feed.entries[:8]:
-                title = item.get("title", "").strip()
-                summary = item.get("summary", "").strip()
-                link = item.get("link", "")
+            feed = feedparser.parse(feed_url)
+            for entry in feed.entries[:5]:
+                title = entry.get("title", "").strip()
+                summary = entry.get("summary", "").strip()
+                link = entry.get("link", "").strip()
 
                 if title:
                     articles.append({
                         "title": title,
-                        "summary": summary[:700],
-                        "link": link
+                        "summary": summary[:500],
+                        "link": link,
                     })
-        except Exception as error:
-            print("News feed error:", error)
+        except Exception as exc:
+            logging.warning("RSS error: %s", exc)
 
     return articles
 
-def analyze_news(article):
-    text = (article["title"] + " " + article["summary"]).lower()
 
-    if any(word in text for word in ["inflation", "cpi", "fed", "interest rate", "federal reserve"]):
-        impact = (
-            "این خبر می‌تواند انتظارات نرخ بهره آمریکا و بازده اوراق را تغییر دهد. "
-            "دلار و طلا ممکن است به داده و لحن سیاست‌گذار واکنش نشان دهند."
-        )
-    elif any(word in text for word in ["ecb", "europe", "euro", "eurozone"]):
-        impact = (
-            "این خبر ممکن است انتظارات نرخ بهره اروپا و ارزش یورو را تغییر دهد. "
-            "واکنش EUR/USD به تفاوت چشم‌انداز اروپا و آمریکا بستگی دارد."
-        )
-    elif any(word in text for word in ["bitcoin", "crypto", "ethereum", "digital asset"]):
-        impact = (
-            "این خبر می‌تواند بر احساس ریسک و جریان سرمایه در بازار رمزارزها اثر بگذارد. "
-            "واکنش قیمت و حجم معاملات باید بررسی شود."
-        )
-    else:
-        impact = (
-            "اثر بازار به جزئیات خبر و واکنش معامله‌گران بستگی دارد. "
-            "برای نتیجه‌گیری باید قیمت، حجم و سطوح تکنیکال بررسی شوند."
+def news_impact(title, summary):
+    text = (title + " " + summary).lower()
+
+    if any(word in text for word in ["inflation", "cpi", "interest rate", "fed", "federal reserve", "jobs", "payroll"]):
+        return (
+            "اهمیت بازار: این خبر ممکن است انتظارات نرخ بهره و ارزش دلار را تغییر دهد. "
+            "در صورت تقویت انتظارات افزایش نرخ بهره، دلار ممکن است حمایت شود؛ "
+            "اما واکنش واقعی به جزئیات خبر و انتظارات قبلی بستگی دارد."
         )
 
-    return impact
+    if any(word in text for word in ["gold", "bullion", "treasury yield"]):
+        return (
+            "اهمیت بازار: طلا می‌تواند به تغییرات دلار، بازده اوراق و انتظارات نرخ بهره واکنش نشان دهد. "
+            "جهت اثر قطعی نیست و باید رفتار قیمت تأیید کند."
+        )
 
-def publish_news(slot):
+    if any(word in text for word in ["bitcoin", "crypto", "ethereum", "sec", "etf"]):
+        return (
+            "اهمیت بازار: این خبر ممکن است بر احساسات بازار رمزارزها و نوسان BTC و ETH اثر بگذارد. "
+            "شدت اثر به جزئیات خبر و واکنش معامله‌گران بستگی دارد."
+        )
+
+    return (
+        "اهمیت بازار: اثر این خبر هنوز مشخص نیست. "
+        "برای ارزیابی، واکنش دلار، طلا، یورو و رمزارزها پس از انتشار خبر را بررسی کنید."
+    )
+
+
+def publish_news():
     articles = get_news()
-
-    if slot == 6:
-        articles = [
-            a for a in articles
-            if any(w in (a["title"] + a["summary"]).lower()
-                   for w in ["euro", "ecb", "europe", "eurozone"])
-        ]
-    elif slot == 7:
-        articles = [
-            a for a in articles
-            if any(w in (a["title"] + a["summary"]).lower()
-                   for w in ["fed", "federal reserve", "us ", "dollar", "inflation"])
-        ]
-    elif slot == 8:
-        articles = [
-            a for a in articles
-            if any(w in (a["title"] + a["summary"]).lower()
-                   for w in ["bitcoin", "crypto", "ethereum"])
-        ]
 
     if not articles:
         send_message(
-            "📰 مرور اخبار Chartino Market\n\n"
-            "در منابع خبری متصل، خبر مرتبط و قابل تأییدی پیدا نشد. "
-            "از انتشار خبر ساختگی خودداری شد."
+            "📰 خبر تازه‌ای از فیدهای خبری دریافت نشد.\n"
+            "این موضوع به معنی نبود خبر مهم در بازار نیست."
         )
         return
 
     article = articles[0]
-    impact = analyze_news(article)
+    impact = news_impact(article["title"], article["summary"])
 
-    message = f"""📰 خبر و تحلیل بازار | Chartino Market
+    message = (
+        f"📰 خبر بازار | Chartino Market\n\n"
+        f"🔹 {article['title']}\n\n"
+        f"خلاصه: {article['summary'] or 'خلاصه‌ای در منبع موجود نبود.'}\n\n"
+        f"📈 تحلیل احتمالی اثر بازار:\n{impact}\n\n"
+        f"⚠️ تحلیل اثر خبر، تفسیر احتمالی است و تضمین جهت قیمت نیست.\n"
+        f"منبع: {article['link']}"
+    )
 
-{article['title']}
+    send_message(message)
 
-🔎 خلاصه خبر:
-{article['summary'] or 'خلاصه تکمیلی در منبع خبر موجود است.'}
 
-📊 تحلیل اثر احتمالی:
-{impact}
+def publish_news_category(category):
+    articles = get_news()
 
-📈 سناریوی صعودی:
-در صورت تأیید واکنش مثبت قیمت و عبور از مقاومت مهم، احتمال ادامه حرکت صعودی بررسی می‌شود.
+    if category == "crypto":
+        keywords = ["bitcoin", "crypto", "ethereum", "blockchain", "digital asset"]
+    elif category == "europe":
+        keywords = ["europe", "euro", "ecb", "eurozone", "germany", "france"]
+    else:
+        keywords = ["usa", "united states", "fed", "federal reserve", "dollar", "treasury"]
 
-📉 سناریوی نزولی:
-در صورت ضعف قیمت و شکست حمایت، احتمال فشار فروش بیشتر بررسی می‌شود.
+    filtered = [
+        a for a in articles
+        if any(k in (a["title"] + " " + a["summary"]).lower() for k in keywords)
+    ]
 
-⚠️ این تحلیل سناریویی است، نه پیش‌بینی قطعی.
-منبع: {article['link']}
-"""
+    if not filtered:
+        send_message(
+            f"📰 خبر مرتبط با دسته {category} در فیدهای بررسی‌شده پیدا نشد."
+        )
+        return
 
-    send_message(message[:4000])
+    article = filtered[0]
+    impact = news_impact(article["title"], article["summary"])
 
-# =========================
-# EDUCATION POSTS
-# =========================
+    send_message(
+        f"📰 خبر بازار | {category.upper()}\n\n"
+        f"{article['title']}\n\n"
+        f"{article['summary']}\n\n"
+        f"📊 تحلیل اثر احتمالی:\n{impact}\n\n"
+        f"⚠️ این تحلیل قطعی نیست.\n"
+        f"منبع: {article['link']}"
+    )
+
+
+# ---------------- EDUCATION ----------------
+
+def lesson_for_today():
+    day = datetime.now(timezone.utc).timetuple().tm_yday
+    return LESSONS[(day - 1) % len(LESSONS)]
+
 
 def publish_lesson():
-    lesson = current_lesson()
+    title, explanation, exercise = lesson_for_today()
 
-    filename, data, price, change = make_market_chart(
-        "EURUSD=X", "EUR/USD - Lesson Chart", "forex"
-    )
-
-    caption = (
-        "🎓 درس روز Chartino Market\n"
-        + lesson["title"]
-        + "\n\n"
-        + lesson["lesson"]
-    )
-
-    send_photo(caption, filename)
-    os.remove(filename)
+    try:
+        image, _ = make_chart(MARKETS[1])
+        send_photo(
+            image,
+            f"🎓 آموزش روزانه Chartino Market\nموضوع: {title}"
+        )
+    except Exception as exc:
+        logging.warning("Lesson chart failed: %s", exc)
 
     send_message(
-        "🎓 درس روز | پرایس اکشن\n\n"
-        + lesson["title"]
-        + "\n\n"
-        + lesson["lesson"]
-        + "\n\n"
-        + "آموزش با بیان اختصاصی بر اساس مفاهیم پرایس اکشن ال بروکس."
+        f"🎓 آموزش پرایس اکشن\n"
+        f"موضوع: {title}\n\n"
+        f"{explanation}\n\n"
+        f"📌 تمرین امروز:\n{exercise}\n\n"
+        "این آموزش با الهام از مفاهیم پرایس اکشن ال بروکس "
+        "و با بیان مستقل تهیه شده است."
     )
+
 
 def publish_exercise():
-    lesson = current_lesson()
+    title, explanation, exercise = lesson_for_today()
 
     send_message(
-        "✍️ تمرین روز Chartino Market\n\n"
-        + "📚 موضوع: " + lesson["title"]
-        + "\n\n📝 تمرین:\n"
-        + lesson["exercise"]
-        + "\n\n💬 پاسخ خود را برای بررسی آماده کنید."
+        f"✍️ تمرین روزانه Chartino Market\n"
+        f"موضوع: {title}\n\n"
+        f"تمرین:\n{exercise}\n\n"
+        "پاسخ را با مشاهده نمودار و توضیح دلیل خودت یادداشت کن.\n"
+        "فقط گفتن صعودی یا نزولی کافی نیست؛ شواهد قیمت را بنویس."
     )
 
-# =========================
-# TELEGRAM
-# =========================
 
-def send_message(message):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-
-    response = requests.post(
-        url,
-        json={
-            "chat_id": CHANNEL_ID,
-            "text": message,
-            "disable_web_page_preview": True
-        },
-        timeout=25
-    )
-    response.raise_for_status()
-
-def send_photo(caption, filename):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
-
-    with open(filename, "rb") as photo:
-        response = requests.post(
-            url,
-            data={
-                "chat_id": CHANNEL_ID,
-                "caption": caption[:1000]
-            },
-            files={"photo": photo},
-            timeout=40
-        )
-
-    response.raise_for_status()
-
-# =========================
-# MAIN SCHEDULE
-# =========================
+# ---------------- MAIN ----------------
 
 def main():
-    slot = int(os.getenv("POST_SLOT", "1"))
+    slot = int(os.getenv("SLOT", "1"))
+
+    logging.info("Starting Chartino Market. Slot=%s", slot)
 
     if slot in MARKETS:
-        symbol, title, market_type = MARKETS[slot]
-
-        filename, data, price, change = make_market_chart(
-            symbol, title, market_type
-        )
-
-        message = analyze_market(title, data, price)
-        send_photo("📊 Chartino Market | " + title, filename)
-        send_message(message)
-        os.remove(filename)
-
-    elif slot in (5, 6, 7, 8):
-        publish_news(slot)
-
+        publish_market(slot)
+    elif slot == 5:
+        publish_news()
+    elif slot == 6:
+        publish_news_category("europe")
+    elif slot == 7:
+        publish_news_category("usa")
+    elif slot == 8:
+        publish_news_category("crypto")
     elif slot == 9:
         publish_lesson()
-
     elif slot == 10:
         publish_exercise()
-
     else:
-        raise ValueError("Invalid POST_SLOT")
+        raise ValueError("SLOT must be between 1 and 10")
 
-    print(f"Chartino Market slot {slot} published.")
+    logging.info("Chartino Market finished successfully.")
+
 
 if __name__ == "__main__":
     main()
