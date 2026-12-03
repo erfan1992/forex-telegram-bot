@@ -1,112 +1,159 @@
-#!/usr/bin/env python3
-"""Chartino Market: hourly prices from Nobitex public market stats only."""
 import os
-import html
 import requests
 from datetime import datetime, timezone
 
-STATS_URL = "https://apiv2.nobitex.ir/market/stats"
-TIMEOUT = 25
+# ==========================================
+# CHARTINO MARKET | NOBITEX
+# ==========================================
 
-# Display name, accepted Nobitex market base-currency symbols.
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHANNEL_ID = os.getenv("CHANNEL_ID")
+
+API_URL = "https://apiv2.nobitex.ir/market/stats"
+
 COINS = [
-    ("بیت‌کوین", ["btc"]),
-    
+    ("بیت کوین", ["btc"]),
     ("اتریوم", ["eth"]),
-    
     ("تتر", ["usdt"]),
-    
     ("سولانا", ["sol"]),
-    
-    ("نات‌کوین", ["not"]),
-   
-     ("داگز", ["dogs"]),
-   
-     ("کتیزن", ["cati"]),
-    
+    ("نات کوین", ["not"]),
+    ("داگز", ["dogs"]),
+    ("کتیزن", ["cati"]),
     ("ایکس امپایر", ["x", "xempire"]),
 ]
 
-def get_nobitex_stats():
-    response = requests.get(
-        STATS_URL,
-        timeout=TIMEOUT,
-        headers={"User-Agent": "ChartinoMarket/1.0"},
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if payload.get("status") != "ok":
-        raise RuntimeError(f"Nobitex API returned unexpected status: {payload.get('status')}")
-    return payload.get("stats", {})
 
-def find_price(stats, bases, quote):
-    # Nobitex market-stat keys use base-quote format, e.g. btc-rls or btc-usdt.
-    for base in bases:
-        item = stats.get(f"{base}-{quote}")
-        if item and item.get("latest") is not None:
-            try:
-                return float(item["latest"])
-            except (TypeError, ValueError):
-                pass
+def get_prices():
+    response = requests.get(API_URL, timeout=25)
+    response.raise_for_status()
+
+    data = response.json()
+
+    if data.get("status") != "ok":
+        raise Exception("خطا در دریافت اطلاعات نوبیتکس")
+
+    return data.get("stats", {})
+
+
+def find_price(stats, symbols, currency):
+    for symbol in symbols:
+        key = f"{symbol}-{currency}"
+
+        if key in stats:
+            price = stats[key].get("latest")
+
+            if price is not None:
+                return float(price)
+
     return None
 
-def fmt(value):
-    if value is None:
-        return "موجود نیست"
-    return f"{value:,.0f}" if value >= 1 else f"{value:,.8f}".rstrip("0").rstrip(".")
+
+def format_price(price):
+    if price is None:
+        return "ناموجود"
+
+    return f"{price:,.0f}"
+
 
 def build_report():
-    stats = get_nobitex_stats()
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    stats = get_prices()
 
-    # All values below are taken directly from Nobitex. No external price source
-    # and no estimated conversion between rial and dollar are used.
-    lines = [
-        "📊 <b>قیمت‌های Chartino Market</b>",
-        f"🕒 {now}",
-        "",
-        "‏<b>ارز　　　　　 قیمت ریالی　　　　 قیمت دلاری</b>",
-    ]
-    for name, bases in COINS:
-        rial = find_price(stats, bases, "rls")
-        dollar = find_price(stats, bases, "usdt")
-        lines.append(
-            "‏" + html.escape(name)
-            + "　 |  " + f"<code>{fmt(rial)}</code>"
-            + "　 |  " + f"<code>{fmt(dollar)}</code>"
+    now = datetime.now(timezone.utc).strftime(
+        "%Y-%m-%d %H:%M UTC"
+    )
+
+    rows = []
+
+    for name, symbols in COINS:
+
+        rial_price = find_price(stats, symbols, "rls")
+        dollar_price = find_price(stats, symbols, "usdt")
+
+        # Nobitex rial price -> toman
+        toman_price = (
+            rial_price / 10
+            if rial_price is not None
+            else None
         )
 
-    lines += [
-        "",
-        "منبع تمام قیمت‌ها: API عمومی نوبیتکس",
-        "قیمت‌ها از آخرین معامله هر بازار گرفته شده‌اند.",
-        "اگر جفت‌ارزی در پاسخ بازار نوبیتکس موجود نباشد، «موجود نیست» نمایش داده می‌شود.",
-    ]
-    return "\n".join(lines)
+        dollar_text = (
+            "$" + format_price(dollar_price)
+            if dollar_price is not None
+            else "ناموجود"
+        )
 
-def send_telegram(message):
-    token = os.environ.get("BOT_TOKEN")
-    channel_id = os.environ.get("CHANNEL_ID")
-    if not token or not channel_id:
-        raise RuntimeError("GitHub Secrets BOT_TOKEN and CHANNEL_ID are required.")
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+        toman_text = (
+            format_price(toman_price) + " تومان"
+            if toman_price is not None
+            else "ناموجود"
+        )
+
+        rows.append(
+            f"‏{name} | {dollar_text} | {toman_text}"
+        )
+
+    report = [
+        "📊 <b>CHARTINO MARKET</b>",
+        "",
+        "💰 <b>جدول قیمت ارزهای دیجیتال</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🕒 {now}",
+        "",
+        "‏<b>نام ارز | قیمت دلاری | قیمت تومانی</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+
+    report.extend(rows)
+
+    report += [
+        "",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "📡 منبع اطلاعات: صرافی نوبیتکس",
+        "🔄 به‌روزرسانی: هر 1 ساعت",
+        "",
+        "CHARTINO MARKET"
+    ]
+
+    return "\n".join(report)
+
+
+def send_to_telegram(message):
+
+    if not BOT_TOKEN or not CHANNEL_ID:
+        raise Exception(
+            "BOT_TOKEN یا CHANNEL_ID تنظیم نشده است"
+        )
+
+    url = (
+        f"https://api.telegram.org/"
+        f"bot{BOT_TOKEN}/sendMessage"
+    )
+
     response = requests.post(
         url,
         data={
-            "chat_id": channel_id,
+            "chat_id": CHANNEL_ID,
             "text": message,
             "parse_mode": "HTML",
-            "disable_web_page_preview": True,
+            "disable_web_page_preview": True
         },
-        timeout=TIMEOUT,
+        timeout=25
     )
+
     response.raise_for_status()
+
     result = response.json()
+
     if not result.get("ok"):
-        raise RuntimeError(f"Telegram API error: {result}")
+        raise Exception(result)
+
+    print("گزارش با موفقیت ارسال شد")
+
 
 if __name__ == "__main__":
+
     report = build_report()
+
     print(report)
-    send_telegram(report)
-    print("Chartino Market price report sent.")
+
+    send_to_telegram(report)
