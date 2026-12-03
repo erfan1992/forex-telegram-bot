@@ -11,12 +11,19 @@ TIMEOUT = 25
 # Display name, accepted Nobitex market base-currency symbols.
 COINS = [
     ("بیت‌کوین", ["btc"]),
+    
     ("اتریوم", ["eth"]),
+    
     ("تتر", ["usdt"]),
+    
     ("سولانا", ["sol"]),
+    
     ("نات‌کوین", ["not"]),
-    ("داگز", ["dogs"]),
-    ("کتیزن", ["cati"]),
+   
+     ("داگز", ["dogs"]),
+   
+     ("کتیزن", ["cati"]),
+    
     ("ایکس امپایر", ["x", "xempire"]),
 ]
 
