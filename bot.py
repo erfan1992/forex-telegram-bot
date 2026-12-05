@@ -16,6 +16,37 @@ def get_market_prices():
     except requests.RequestException as e:
         print(f"Price API Error: {e}")
         return []
+        def format_market_prices():
+    items = get_market_prices()
+
+    if not items:
+        return "⚠️ دریافت قیمت‌های بازار از سایت ناموفق بود."
+
+    lines = [
+        "📊 گزارش قیمت بازار | Chartino Market",
+        "━━━━━━━━━━━━━━━━━━"
+    ]
+
+    for item in items:
+        name_data = item.get("name") or {}
+        name = name_data.get("fa") or item.get("symbol", "نامشخص")
+        price = item.get("sell_price")
+        change = item.get("change")
+
+        if price is None:
+            continue
+
+        line = f"💰 {name}: {price:,}"
+
+        if change is not None:
+            line += f" | تغییر: {change}"
+
+        lines.append(line)
+
+    lines.append("━━━━━━━━━━━━━━━━━━")
+    lines.append("📡 منبع: Gheymat.online")
+
+    return "\n".join(lines)
 import io
 import logging
 from datetime import datetime, timezone
