@@ -46,4 +46,4 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           SLOT: ${{ steps.slot.outputs.slot }}
-        run: python "bot 2.py"
+        run: python "bot.py"
