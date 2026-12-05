@@ -19,6 +19,7 @@ on:
           - "8"
           - "9"
           - "10"
+          - "11"
 
   schedule:
     - cron: "30 4 * * *"
@@ -31,6 +32,7 @@ on:
     - cron: "30 17 * * *"
     - cron: "30 18 * * *"
     - cron: "30 19 * * *"
+    - cron: "30 20 * * *"
 
 jobs:
   publish:
@@ -68,6 +70,7 @@ jobs:
               17) echo "SLOT=8" >> "$GITHUB_ENV" ;;
               18) echo "SLOT=9" >> "$GITHUB_ENV" ;;
               19) echo "SLOT=10" >> "$GITHUB_ENV" ;;
+              20) echo "SLOT=11" >> "$GITHUB_ENV" ;;
               *) echo "Unknown schedule hour: $HOUR"; exit 1 ;;
             esac
           fi
