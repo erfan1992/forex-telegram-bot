@@ -91,7 +91,7 @@ def format_market_prices():
         if price is None:
             continue
 
-        line = f"💰 {name}: {price:,}"
+        line = f"💰 {name}: {price}"
 
         if change is not None:
             line += f" | تغییر: {change}"
