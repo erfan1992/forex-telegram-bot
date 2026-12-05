@@ -1,4 +1,21 @@
 import os
+import requests
+
+PRICE_API_URL = "https://backend.gheymat.online/api/prices"
+
+def get_market_prices():
+    try:
+        response = requests.get(
+            PRICE_API_URL,
+            headers={"Accept": "application/json"},
+            timeout=20
+        )
+        response.raise_for_status()
+        result = response.json()
+        return result.get("data", [])
+    except requests.RequestException as e:
+        print(f"Price API Error: {e}")
+        return []
 import io
 import logging
 from datetime import datetime, timezone
