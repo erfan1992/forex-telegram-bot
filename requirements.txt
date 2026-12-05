@@ -1,5 +1,4 @@
-
-requests
-pandas
-matplotlib
-feedparser
+requests>=2.31.0
+pandas>=2.0.0
+matplotlib>=3.7.0
+feedparser>=6.0.0
