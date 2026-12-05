@@ -1,52 +1,4 @@
 import os
-import requests
-
-PRICE_API_URL = "https://backend.gheymat.online/api/prices"
-
-def get_market_prices():
-    try:
-        response = requests.get(
-            PRICE_API_URL,
-            headers={"Accept": "application/json"},
-            timeout=20
-        )
-        response.raise_for_status()
-        result = response.json()
-        return result.get("data", [])
-    except requests.RequestException as e:
-        print(f"Price API Error: {e}")
-        return []
-        def format_market_prices():
-    items = get_market_prices()
-
-    if not items:
-        return "⚠️ دریافت قیمت‌های بازار از سایت ناموفق بود."
-
-    lines = [
-        "📊 گزارش قیمت بازار | Chartino Market",
-        "━━━━━━━━━━━━━━━━━━"
-    ]
-
-    for item in items:
-        name_data = item.get("name") or {}
-        name = name_data.get("fa") or item.get("symbol", "نامشخص")
-        price = item.get("sell_price")
-        change = item.get("change")
-
-        if price is None:
-            continue
-
-        line = f"💰 {name}: {price:,}"
-
-        if change is not None:
-            line += f" | تغییر: {change}"
-
-        lines.append(line)
-
-    lines.append("━━━━━━━━━━━━━━━━━━")
-    lines.append("📡 منبع: Gheymat.online")
-
-    return "\n".join(lines)
 import io
 import logging
 from datetime import datetime, timezone
@@ -67,6 +19,7 @@ import feedparser
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 
+PRICE_API_URL = "https://backend.gheymat.online/api/prices"
 BINANCE_URL = "https://data-api.binance.vision/api/v3/klines"
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
 
@@ -98,6 +51,57 @@ LESSONS = [
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+# ==================================================
+# PRICE API (Gheymat.online)
+# ==================================================
+
+def get_market_prices():
+    try:
+        response = requests.get(
+            PRICE_API_URL,
+            headers={"Accept": "application/json"},
+            timeout=20,
+        )
+        response.raise_for_status()
+        result = response.json()
+        return result.get("data", [])
+    except requests.RequestException as e:
+        print(f"Price API Error: {e}")
+        return []
+
+
+def format_market_prices():
+    items = get_market_prices()
+
+    if not items:
+        return "⚠️ دریافت قیمت‌های بازار از سایت ناموفق بود."
+
+    lines = [
+        "📊 گزارش قیمت بازار | Chartino Market",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+
+    for item in items:
+        name_data = item.get("name") or {}
+        name = name_data.get("fa") or item.get("symbol", "نامشخص")
+        price = item.get("sell_price")
+        change = item.get("change")
+
+        if price is None:
+            continue
+
+        line = f"💰 {name}: {price:,}"
+
+        if change is not None:
+            line += f" | تغییر: {change}"
+
+        lines.append(line)
+
+    lines.append("━━━━━━━━━━━━━━━━━━")
+    lines.append("📡 منبع: Gheymat.online")
+
+    return "\n".join(lines)
 
 
 # ==================================================
@@ -282,7 +286,6 @@ def draw_candles(ax, df):
 
 
 def draw_fractals(ax, highs, lows, dates):
-    # High fractal = downward triangle; low fractal = upward triangle.
     for i, price in highs:
         ax.scatter(dates[i], price, marker="v", s=35, color="#ff596e", zorder=6)
     for i, price in lows:
@@ -518,6 +521,10 @@ def publish_market(slot):
     send_message(analyze_market(market, signals))
 
 
+def publish_prices():
+    send_message(format_market_prices())
+
+
 # ==================================================
 # NEWS
 # ==================================================
@@ -670,8 +677,10 @@ def main():
         publish_lesson()
     elif slot == 10:
         publish_exercise()
+    elif slot == 11:
+        publish_prices()
     else:
-        raise ValueError("SLOT must be between 1 and 10")
+        raise ValueError("SLOT must be between 1 and 11")
 
     logging.info("Chartino Market finished successfully.")
 
