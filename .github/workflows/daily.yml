@@ -3,13 +3,13 @@ name: Chartino Market Bot
 
 on:
   schedule:
-    - cron: '30 3 * * *'    # 07:00 ایران - EUR/USD
-    - cron: '30 6 * * *'    # 10:00 ایران - طلا
+    - cron: '45 * * * *'    # هر ساعت، دقیقه 15 ایران - اسکن نوبیتکس
     - cron: '30 9 * * *'    # 13:00 ایران - بیت‌کوین
+    - cron: '0 11 * * *'    # 14:30 ایران - EUR/USD
+    - cron: '0 12 * * *'    # 15:30 ایران - طلا
     - cron: '30 12 * * *'   # 16:00 ایران - اتریوم
     - cron: '30 14 * * *'   # 18:00 ایران - اخبار
     - cron: '30 16 * * *'   # 20:00 ایران - قیمت‌ها
-    - cron: '30 18 * * *'   # 22:00 ایران - اسکن تمام ارزهای نوبیتکس
 
   workflow_dispatch:
     inputs:
@@ -21,7 +21,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
 
     steps:
       - uses: actions/checkout@v4
@@ -41,13 +41,13 @@ jobs:
             S="${{ github.event.inputs.slot }}"
           else
             case "${{ github.event.schedule }}" in
-              '30 3 * * *') S=1 ;;
-              '30 6 * * *') S=2 ;;
+              '45 * * * *') S=12 ;;
               '30 9 * * *') S=3 ;;
+              '0 11 * * *') S=1 ;;
+              '0 12 * * *') S=2 ;;
               '30 12 * * *') S=4 ;;
               '30 14 * * *') S=5 ;;
               '30 16 * * *') S=11 ;;
-              '30 18 * * *') S=12 ;;
               *)
                 echo "Unknown schedule"
                 exit 1
