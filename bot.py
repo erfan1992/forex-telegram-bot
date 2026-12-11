@@ -734,3 +734,198 @@ def get_all_nobitex_spot_markets():
             continue
         if info.get("isClosed") is True:
             continue
+        try:
+            latest = float(info.get("latest") or 0)
+            volume = float(info.get("volumeSrc") or 0)
+        except (TypeError, ValueError):
+            continue
+        if latest <= 0:
+            continue
+
+        # برای هر ارز بازار USDT اولویت دارد؛ در نبود آن بازار ریالی انتخاب می‌شود.
+        priority = 0 if quote == "usdt" else 1
+        candidate = {
+            "name": f"{base.upper()}/{quote.upper()}",
+            "symbol": f"{base.upper()}{quote.upper()}",
+            "source": "nobitex",
+            "base": base.upper(),
+            "quote": quote.upper(),
+            "day_change": float(info.get("dayChange") or 0),
+            "volume": volume,
+            "latest": latest,
+            "is_closed": False,
+            "_priority": priority,
+        }
+        previous = by_asset.get(base)
+        if previous is None or priority < previous["_priority"]:
+            by_asset[base] = candidate
+
+    markets = list(by_asset.values())
+    for market in markets:
+        market.pop("_priority", None)
+    markets.sort(key=lambda item: item["base"])
+    return markets
+
+
+def evaluate_scan_candidate(market):
+    """اسکن همه دارایی‌ها روی H1؛ فقط رویدادهای تکنیکال برجسته نامزد انتشار می‌شوند."""
+    df = get_data(market, "1h").tail(100).copy()
+    if len(df) < 55:
+        return None
+
+    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    price = float(last["close"])
+    prev_price = float(prev["close"])
+    if price <= 0 or prev_price <= 0:
+        return None
+
+    highs, lows = find_fractals(df)
+    down_line, up_line = get_trendlines(highs, lows)
+    signals = detect_breakouts(df, down_line, up_line)
+
+    ema_bull_cross = float(prev["ema20"]) <= float(prev["ema50"]) and float(last["ema20"]) > float(last["ema50"])
+    ema_bear_cross = float(prev["ema20"]) >= float(prev["ema50"]) and float(last["ema20"]) < float(last["ema50"])
+    previous_high = float(df["high"].iloc[-21:-1].max())
+    previous_low = float(df["low"].iloc[-21:-1].min())
+    range_break_bull = price > previous_high
+    range_break_bear = price < previous_low
+
+    avg_volume = float(df["volume"].iloc[-21:-1].mean()) if "volume" in df else 0.0
+    current_volume = float(last.get("volume", 0) or 0)
+    volume_surge = avg_volume > 0 and current_volume >= avg_volume * 1.8
+    candle_move_pct = abs((price / prev_price - 1) * 100)
+    momentum_event = volume_surge and candle_move_pct >= 1.5
+
+    reasons = []
+    score = 0
+    if signals.get("confirmed"):
+        reasons.append("شکست خط روند تأییدشده")
+        score += 5
+    if signals.get("false"):
+        reasons.append("شکست ناموفق احتمالی")
+        score += 3
+    if signals.get("retest"):
+        reasons.append("پولبک به خط روند")
+        score += 3
+    if ema_bull_cross or ema_bear_cross:
+        reasons.append("تقاطع تازه EMA20 و EMA50")
+        score += 4
+    if range_break_bull or range_break_bear:
+        reasons.append("شکست سقف/کف ۲۰ کندل اخیر")
+        score += 4
+    if momentum_event:
+        reasons.append("حرکت پرقدرت همراه با افزایش حجم")
+        score += 3
+
+    if score < 4:
+        return None
+
+    direction = "صعودی" if (
+        signals.get("confirmed") == "bullish" or ema_bull_cross or range_break_bull
+    ) else "نزولی" if (
+        signals.get("confirmed") == "bearish" or ema_bear_cross or range_break_bear
+    ) else "نیازمند بررسی بیشتر"
+
+    market["scan_direction"] = direction
+    market["scan_reasons"] = reasons
+    market["scan_score"] = score
+    market["scan_change"] = candle_move_pct
+    return market
+
+
+def publish_all_crypto_scan(max_posts=5):
+    """اسکن تمام دارایی‌های فعال؛ انتشار حداکثر چند رویداد مهم برای جلوگیری از اسپم."""
+    markets = get_all_nobitex_spot_markets()
+    logging.info("Nobitex scanner found %s active unique assets", len(markets))
+    if not markets:
+        send_message("⚠️ اسکن رمزارزها انجام نشد؛ فهرست بازارهای فعال نوبیتکس خالی بود.")
+        return
+
+    candidates = []
+    failed = 0
+    for index, market in enumerate(markets, start=1):
+        try:
+            candidate = evaluate_scan_candidate(market)
+            if candidate:
+                candidates.append(candidate)
+        except Exception as exc:
+            failed += 1
+            logging.warning("Scan failed for %s: %s", market.get("symbol"), exc)
+        if index % 25 == 0:
+            logging.info("Scanned %s/%s Nobitex assets", index, len(markets))
+
+    candidates.sort(key=lambda item: (item["scan_score"], item["volume"]), reverse=True)
+    selected = candidates[:max_posts]
+    logging.info(
+        "Nobitex scan completed: assets=%s candidates=%s failed=%s selected=%s",
+        len(markets), len(candidates), failed, len(selected)
+    )
+
+    if not selected:
+        logging.info("No significant technical event found; no channel post sent.")
+        return
+
+    send_message(
+        "🔎 اسکن خودکار بازار نوبیتکس | Chartino Market\n"
+        f"📊 دارایی‌های بررسی‌شده: {len(markets)}\n"
+        f"🚨 رویدادهای تکنیکال شناسایی‌شده: {len(candidates)}\n"
+        f"📌 تعداد گزارش‌های منتخب برای انتشار: {len(selected)}\n"
+        "━━━━━━━━━━━━━━\n"
+        "فقط رویدادهای برجسته منتشر می‌شوند؛ این گزارش‌ها سیگنال قطعی معامله نیستند."
+    )
+
+    for market in selected:
+        try:
+            image, price, signals = make_chart(market)
+            caption = (
+                f"📊 Chartino Market | {market['name']}\n"
+                f"💰 آخرین قیمت کندل بسته‌شده: {price:.8g}\n"
+                f"🧭 جهت اولیه: {market['scan_direction']}\n"
+                f"🚨 رویداد: {'، '.join(market['scan_reasons'])}\n"
+                "📈 EMA20 / EMA50 | Fractals | Trendlines\n"
+                "⏱ M5 | M15 | H1 | H4"
+            )
+            send_photo(image, caption)
+            send_message(analyze_market(market, signals))
+            time.sleep(1)
+        except Exception as exc:
+            logging.exception("Publishing failed for %s: %s", market.get("symbol"), exc)
+
+
+# ==================================================
+# MAIN
+# ==================================================
+
+def main():
+    slot = int(os.getenv("SLOT", "1"))
+    logging.info("Starting Chartino Market. Slot=%s", slot)
+
+    if slot in MARKETS:
+        publish_market(slot)
+    elif slot == 5:
+        publish_news()
+    elif slot == 6:
+        publish_news_category("europe")
+    elif slot == 7:
+        publish_news_category("usa")
+    elif slot == 8:
+        publish_news_category("crypto")
+    elif slot == 9:
+        publish_lesson()
+    elif slot == 10:
+        publish_exercise()
+    elif slot == 11:
+        publish_prices()
+    elif slot == 12:
+        publish_all_crypto_scan()
+    else:
+        raise ValueError("SLOT must be between 1 and 12")
+
+    logging.info("Chartino Market finished successfully.")
+
+
+if __name__ == "__main__":
+    main()
