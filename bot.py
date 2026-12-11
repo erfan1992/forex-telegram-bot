@@ -2,6 +2,7 @@ import os
 import io
 import logging
 from datetime import datetime, timezone
+import time
 
 import requests
 import pandas as pd
@@ -20,14 +21,16 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 
 PRICE_API_URL = "https://backend.gheymat.online/api/prices"
-BINANCE_URL = "https://data-api.binance.vision/api/v3/klines"
+NOBITEX_BASE_URL = "https://apiv2.nobitex.ir"
+NOBITEX_STATS_URL = f"{NOBITEX_BASE_URL}/market/stats"
+NOBITEX_OHLC_URL = f"{NOBITEX_BASE_URL}/market/udf/history"
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
 
 MARKETS = {
     1: {"name": "EUR/USD", "symbol": "EURUSD=X", "source": "yahoo"},
     2: {"name": "GOLD FUTURES (GC=F)", "symbol": "GC=F", "source": "yahoo"},
-    3: {"name": "BITCOIN (BTC/USDT)", "symbol": "BTCUSDT", "source": "binance"},
-    4: {"name": "ETHEREUM (ETH/USDT)", "symbol": "ETHUSDT", "source": "binance"},
+    3: {"name": "BITCOIN (BTC/USDT)", "symbol": "BTCUSDT", "source": "nobitex"},
+    4: {"name": "ETHEREUM (ETH/USDT)", "symbol": "ETHUSDT", "source": "nobitex"},
 }
 TIMEFRAMES = ["5m", "15m", "1h", "4h"]
 
@@ -108,30 +111,79 @@ def format_market_prices():
 # DATA
 # ==================================================
 
-def fetch_binance(symbol, interval):
-    response = requests.get(
-        BINANCE_URL,
-        params={"symbol": symbol, "interval": interval, "limit": 200},
-        timeout=25,
-    )
-    response.raise_for_status()
-    rows = response.json()
-    if not rows:
-        raise RuntimeError(f"Binance returned no candles for {symbol} {interval}")
+# حافظه موقت کندل‌ها برای جلوگیری از درخواست تکراری در یک اجرای ربات
+CANDLE_CACHE = {}
+LAST_NOBITEX_REQUEST = 0.0
 
-    df = pd.DataFrame(rows, columns=[
-        "time", "open", "high", "low", "close", "volume",
-        "close_time", "quote_volume", "trades",
-        "taker_buy", "taker_buy_quote", "ignore",
-    ])
-    df["time"] = pd.to_datetime(df["time"], unit="ms", utc=True)
-    for col in ["open", "high", "low", "close", "volume"]:
+NOBITEX_RESOLUTIONS = {"5m": "5", "15m": "15", "1h": "60", "4h": "240"}
+NOBITEX_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400}
+
+
+def fetch_nobitex(symbol, interval):
+    """دریافت کندل OHLC از API عمومی نوبیتکس، فقط برای کندل‌های بسته‌شده."""
+    global LAST_NOBITEX_REQUEST
+    cache_key = (symbol, interval)
+    if cache_key in CANDLE_CACHE:
+        return CANDLE_CACHE[cache_key].copy()
+
+    # مستندات نوبیتکس برای OHLC سقف ۵۰۰ کندل در هر درخواست را ذکر می‌کند.
+    # مکث کوتاه، درخواست‌ها را محافظه‌کارانه و زیر محدودیت‌های API نگه می‌دارد.
+    elapsed = time.monotonic() - LAST_NOBITEX_REQUEST
+    if LAST_NOBITEX_REQUEST and elapsed < 1.05:
+        time.sleep(1.05 - elapsed)
+
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    response = requests.get(
+        NOBITEX_OHLC_URL,
+        params={
+            "symbol": symbol,
+            "resolution": NOBITEX_RESOLUTIONS[interval],
+            "to": now_ts,
+            "countback": 180,
+        },
+        headers={"Accept": "application/json", "User-Agent": "ChartinoMarket/1.0"},
+        timeout=30,
+    )
+    LAST_NOBITEX_REQUEST = time.monotonic()
+    response.raise_for_status()
+    payload = response.json()
+
+    if payload.get("s") != "ok":
+        raise RuntimeError(
+            f"Nobitex OHLC unavailable for {symbol} {interval}: "
+            f"{payload.get('errmsg') or payload.get('s')}"
+        )
+
+    columns = {key: payload.get(key, []) for key in ("t", "o", "h", "l", "c", "v")}
+    lengths = [len(value) for value in columns.values()]
+    count = min(lengths) if lengths else 0
+    if count == 0:
+        raise RuntimeError(f"No Nobitex candles for {symbol} {interval}")
+
+    df = pd.DataFrame({
+        "time": columns["t"][:count],
+        "open": columns["o"][:count],
+        "high": columns["h"][:count],
+        "low": columns["l"][:count],
+        "close": columns["c"][:count],
+        "volume": columns["v"][:count],
+    })
+    df["time"] = pd.to_datetime(df["time"], unit="s", utc=True)
+    for col in ("open", "high", "low", "close", "volume"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    now_ms = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)
-    df = df[df["close_time"].astype("int64") < now_ms]
-    df = df.set_index("time")
-    return df[["open", "high", "low", "close", "volume"]].dropna()
+    # کندل جاری هنوز بسته نشده؛ برای جلوگیری از سیگنال ناپایدار حذف می‌شود.
+    candle_seconds = NOBITEX_SECONDS[interval]
+    df = df[df["time"].astype("int64") // 10**9 + candle_seconds <= now_ts]
+    df = df.dropna(subset=["open", "high", "low", "close"])
+    df = df.set_index("time").sort_index()
+    df = df[["open", "high", "low", "close", "volume"]]
+
+    if df.empty:
+        raise RuntimeError(f"No closed Nobitex candles for {symbol} {interval}")
+
+    CANDLE_CACHE[cache_key] = df.copy()
+    return df
 
 
 def fetch_yahoo(symbol, interval):
@@ -178,8 +230,8 @@ def fetch_yahoo(symbol, interval):
 
 
 def get_data(market, timeframe):
-    if market["source"] == "binance":
-        return fetch_binance(market["symbol"], timeframe)
+    if market["source"] == "nobitex":
+        return fetch_nobitex(market["symbol"], timeframe)
     return fetch_yahoo(market["symbol"], timeframe)
 
 
@@ -656,34 +708,29 @@ def publish_exercise():
 
 
 # ==================================================
-# MAIN
+# DYNAMIC NOBITEX SCANNER | ALL ACTIVE SPOT ASSETS
 # ==================================================
 
-def main():
-    slot = int(os.getenv("SLOT", "1"))
-    logging.info("Starting Chartino Market. Slot=%s", slot)
 
-    if slot in MARKETS:
-        publish_market(slot)
-    elif slot == 5:
-        publish_news()
-    elif slot == 6:
-        publish_news_category("europe")
-    elif slot == 7:
-        publish_news_category("usa")
-    elif slot == 8:
-        publish_news_category("crypto")
-    elif slot == 9:
-        publish_lesson()
-    elif slot == 10:
-        publish_exercise()
-    elif slot == 11:
-        publish_prices()
-    else:
-        raise ValueError("SLOT must be between 1 and 11")
+def get_all_nobitex_spot_markets():
+    """فهرست پویای بازارهای فعال تتری/تومانی؛ هر دارایی فقط یک بار."""
+    response = requests.get(
+        NOBITEX_STATS_URL,
+        headers={"Accept": "application/json", "User-Agent": "ChartinoMarket/1.0"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("status") != "ok":
+        raise RuntimeError(f"Nobitex market stats error: {payload}")
 
-    logging.info("Chartino Market finished successfully.")
-
-
-if __name__ == "__main__":
-    main()
+    stats = payload.get("stats") or {}
+    by_asset = {}
+    for market_key, info in stats.items():
+        if not isinstance(info, dict) or "-" not in market_key:
+            continue
+        base, quote = market_key.lower().split("-", 1)
+        if quote not in ("usdt", "rls") or base in ("", "rls"):
+            continue
+        if info.get("isClosed") is True:
+            continue
