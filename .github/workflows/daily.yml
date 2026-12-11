@@ -1,49 +1,74 @@
+
 name: Chartino Market Bot
 
 on:
   schedule:
-    - cron: '30 3 * * *'   # 7:00 ایران - EUR/USD
-    - cron: '30 6 * * *'   # 10:00 ایران - طلا
-    - cron: '30 9 * * *'   # 13:00 ایران - بیت‌کوین
-    - cron: '30 12 * * *'  # 16:00 ایران - اتریوم
-    - cron: '30 14 * * *'  # 18:00 ایران - اخبار
-    - cron: '30 16 * * *'  # 20:00 ایران - قیمت‌ها
+    - cron: '30 3 * * *'    # 07:00 ایران - EUR/USD
+    - cron: '30 6 * * *'    # 10:00 ایران - طلا
+    - cron: '30 9 * * *'    # 13:00 ایران - بیت‌کوین
+    - cron: '30 12 * * *'   # 16:00 ایران - اتریوم
+    - cron: '30 14 * * *'   # 18:00 ایران - اخبار
+    - cron: '30 16 * * *'   # 20:00 ایران - قیمت‌ها
+    - cron: '30 18 * * *'   # 22:00 ایران - اسکن تمام ارزهای نوبیتکس
+
   workflow_dispatch:
     inputs:
       slot:
-        description: 'Slot (1-11)'
+        description: 'Slot (1-12)'
         required: true
         default: '1'
 
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
+
+      - name: Install requirements
+        run: pip install -r requirements.txt
 
       - name: Pick slot
         id: slot
+        shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "slot=${{ github.event.inputs.slot }}" >> $GITHUB_OUTPUT
+            S="${{ github.event.inputs.slot }}"
           else
-            H=$(date -u +%H); M=$(date -u +%M)
-            case "${H}:${M}" in
-              "03:30") S=1;; "06:30") S=2;; "09:30") S=3;;
-              "12:30") S=4;; "14:30") S=5;; "16:30") S=11;;
-              *) S=1;;
+            case "${{ github.event.schedule }}" in
+              '30 3 * * *') S=1 ;;
+              '30 6 * * *') S=2 ;;
+              '30 9 * * *') S=3 ;;
+              '30 12 * * *') S=4 ;;
+              '30 14 * * *') S=5 ;;
+              '30 16 * * *') S=11 ;;
+              '30 18 * * *') S=12 ;;
+              *)
+                echo "Unknown schedule"
+                exit 1
+                ;;
             esac
-            echo "slot=$S" >> $GITHUB_OUTPUT
           fi
 
-      - name: Run
+          case "$S" in
+            [1-9]|1[0-2]) ;;
+            *)
+              echo "Invalid slot: $S"
+              exit 1
+              ;;
+          esac
+
+          echo "slot=$S" >> "$GITHUB_OUTPUT"
+          echo "Selected Slot: $S"
+
+      - name: Run Chartino Market
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           SLOT: ${{ steps.slot.outputs.slot }}
-        run: python "bot.py"
+        run: python bot.py
